@@ -31,9 +31,13 @@ impl Snapshot {
             let snapshot_object = match blob.data {
                 BlobData::Stored { backing }
                 | BlobData::Resident {
-                    backing: Some(backing), ..
+                    backing: Some(backing),
+                    ..
                 } => SnapshotObject::from_backing(backing, &database_storage.store)?,
-                BlobData::Resident { bytes, backing: None } => SnapshotObject::Memory(bytes.into()),
+                BlobData::Resident {
+                    bytes,
+                    backing: None,
+                } => SnapshotObject::Memory(bytes.into()),
             };
 
             snapshot_storage.write(snapshot_object)?;
@@ -50,7 +54,9 @@ impl Snapshot {
                 };
                 let snapshot_object = match page {
                     PageSnapshot::Memory(object) => SnapshotObject::Memory(object),
-                    PageSnapshot::Stored(backing) => SnapshotObject::from_backing(backing, &database_storage.store)?,
+                    PageSnapshot::Stored(backing) => {
+                        SnapshotObject::from_backing(backing, &database_storage.store)?
+                    }
                 };
                 let hash = snapshot_object
                     .key()
@@ -108,12 +114,18 @@ impl<'a> SnapshotObject<'a> {
         }
     }
 
-    fn from_backing(mut backing: DiskObject, store: &'a TieredStorage) -> Result<Self, SnapshotError> {
+    fn from_backing(
+        mut backing: DiskObject,
+        store: &'a TieredStorage,
+    ) -> Result<Self, SnapshotError> {
         // If we determined the object to be local, ensure it stays local until written.
         backing.pin();
 
         let this = if store.stat_local(&backing)?.is_some() {
-            Self::Local(LocalObject { object: backing, store })
+            Self::Local(LocalObject {
+                object: backing,
+                store,
+            })
         } else {
             // If we have a backing object, but it's not present in the local
             // tier, then it must be present in the remote tier as per our
