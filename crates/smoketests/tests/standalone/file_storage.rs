@@ -413,12 +413,11 @@ fn test_file_storage() {
         b"a note from a reducer"
     );
 
-    // Deleting the note ends its record for modules and metadata, and leaves the copy. Its bytes
-    // stay downloadable while history retains them, since reverting to before the deletion restores it.
+    // Deleting the note revokes it for modules, metadata, and downloads, and leaves the copy.
     test.call("delete_named", &["\"note\""]).unwrap();
     test.sql_confirmed("SELECT * FROM attachment").unwrap();
     assert_eq!(files.metadata(&note).status(), StatusCode::NOT_FOUND);
-    assert_eq!(files.download(&note, None).status(), StatusCode::OK);
+    assert_eq!(files.download(&note, None).status(), StatusCode::NOT_FOUND);
     assert_eq!(files.download(&copy, None).status(), StatusCode::OK);
     assert!(
         test.call("delete_named", &["\"note\""]).is_err(),
@@ -442,7 +441,7 @@ fn test_file_storage() {
         b"a note from a reducer"
     );
     assert_eq!(files.metadata(&note).status(), StatusCode::NOT_FOUND);
-    assert_eq!(files.download(&note, None).status(), StatusCode::OK);
+    assert_eq!(files.download(&note, None).status(), StatusCode::NOT_FOUND);
     // The staged bytes of the reducer's file were cleaned up once persisted.
     let staged = test.sql("SELECT content_hash FROM st_file_staged").unwrap();
     assert!(!Regex::new("[0-9]{10,}").unwrap().is_match(&staged), "{staged}");
@@ -505,9 +504,23 @@ fn test_file_storage_client_deletes() {
     // An approval commits the deletion with the module's cleanup.
     assert_eq!(files.delete(&loose, true).status(), StatusCode::NO_CONTENT);
     assert_eq!(files.metadata(&loose).status(), StatusCode::NOT_FOUND);
+    assert_eq!(files.download(&loose, None).status(), StatusCode::NOT_FOUND);
     let names = test.sql("SELECT name FROM attachment").unwrap();
     assert!(names.contains("keep") && !names.contains("loose"), "{names}");
     assert_eq!(files.delete(&loose, true).status(), StatusCode::NOT_FOUND);
+
+    // Retrying the upload of a deleted file neither revives it nor uploads it again.
+    let keyed = files.upload_keyed(b"keyed", "delete-me", true);
+    assert_eq!(keyed.status(), StatusCode::CREATED);
+    let keyed = keyed.json::<serde_json::Value>().unwrap()["file_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(files.delete(&keyed, true).status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        files.upload_keyed(b"keyed", "delete-me", true).status(),
+        StatusCode::GONE
+    );
 }
 
 #[test]

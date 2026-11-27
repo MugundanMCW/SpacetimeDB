@@ -98,7 +98,7 @@ fn upload_response(status: StatusCode, file_ref: FileRef, size: u64, hash: space
 
 /// Builds the response for the file an upload created, once its record is durable.
 ///
-/// Returns 410 if the file has since been purged, since a retry must not create another file, and,
+/// Returns 410 if the file has since been deleted, since a retry must not create another file, and,
 /// for a retry that sent contents hashing to `retried_hash`, 422 if they differ from the file's.
 async fn uploaded_file_response(
     db: &Arc<RelationalDB>,
@@ -109,7 +109,7 @@ async fn uploaded_file_response(
     let (offset, row) = {
         let db = db.clone();
         tokio::task::spawn_blocking(move || {
-            db.with_read_only_at(Workload::Internal, |tx| engine_files::servable_file_row(tx, file_id))
+            db.with_read_only_at(Workload::Internal, |tx| engine_files::live_file_row(tx, file_id))
         })
         .await
         .map_err(log_and_500)?
@@ -120,7 +120,7 @@ async fn uploaded_file_response(
     if let Some(mut durable) = db.durable_tx_offset() {
         durable.wait_for(offset).await.map_err(log_and_500)?;
     }
-    let row = row.ok_or_else(|| error(StatusCode::GONE, "the file this upload created has been purged"))?;
+    let row = row.ok_or_else(|| error(StatusCode::GONE, "the file this upload created has been deleted"))?;
     if retried_hash.is_some_and(|hash| hash != row.content_hash) {
         return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -504,24 +504,15 @@ pub struct ServeParams {
     content_type: Option<String>,
 }
 
-/// Which files a lookup may find.
-#[derive(Clone, Copy)]
-enum Lookup {
-    /// Only files that haven't been deleted.
-    Live,
-    /// Also deleted files whose records history still retains.
-    Servable,
-}
-
-/// Looks up the `st_file` row a reference names. A malformed or forged reference finds nothing.
-async fn find_file(db: &Arc<RelationalDB>, file_ref: &str, lookup: Lookup) -> axum::response::Result<StFileRow> {
+/// Looks up the live file a reference names. A malformed or forged reference, or a deleted file,
+/// finds nothing.
+async fn find_file(db: &Arc<RelationalDB>, file_ref: &str) -> axum::response::Result<StFileRow> {
     let not_found = || error(StatusCode::NOT_FOUND, "no such file");
     let file_ref: FileRef = file_ref.parse().map_err(|_| not_found())?;
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
-        db.with_read_only(Workload::Internal, |tx| match lookup {
-            Lookup::Live => engine_files::live_file_row_for_ref(tx, file_ref),
-            Lookup::Servable => engine_files::servable_file_row_for_ref(tx, file_ref),
+        db.with_read_only(Workload::Internal, |tx| {
+            engine_files::live_file_row_for_ref(tx, file_ref)
         })
     })
     .await
@@ -596,8 +587,9 @@ async fn download_inner<S: ControlStateDelegate + NodeDelegate>(
     headers: HeaderMap,
 ) -> axum::response::Result<Response> {
     let (db, files, _module) = database_files(&ctx, &database).await?;
-    // Deleting a file doesn't revoke downloads while history retains it.
-    let row = find_file(&db, &file_ref, Lookup::Servable).await?;
+    // Deleting a file revokes its downloads at once, though its bytes stay until history no longer
+    // needs them.
+    let row = find_file(&db, &file_ref).await?;
     let etag = format!("\"{}\"", row.content_hash.to_hex());
 
     let content_type = served_content_type(params.content_type.as_deref(), row.content_type.as_deref());
@@ -743,7 +735,7 @@ pub async fn metadata<S: ControlStateDelegate + NodeDelegate>(
     Path(FileParams { file_ref }): Path<FileParams>,
 ) -> axum::response::Result<Response> {
     let (db, _files, _module) = database_files(&ctx, &database).await?;
-    let row = find_file(&db, &file_ref, Lookup::Live).await?;
+    let row = find_file(&db, &file_ref).await?;
     let metadata = row.metadata();
     Ok(axum::Json(serde_json::json!({
         "file_ref": metadata.file_ref().to_string(),

@@ -414,8 +414,7 @@ mod native {
 
         /// The file's metadata, or `None` once it has been deleted, or if it never existed.
         ///
-        /// Unlike [`Self::download`], it reads the live record, so it returns `None` as soon as the
-        /// deletion commits, even while the bytes remain downloadable.
+        /// It returns `None` as soon as the deletion commits, as [`Self::download`] does.
         pub async fn metadata(&self, file_ref: FileRef) -> Result<Option<FileMetadata>, FilesError> {
             let url = format!("{}/metadata", self.url(file_ref));
             let response = self.client.get(url).send().await.map_err(request_failed)?;

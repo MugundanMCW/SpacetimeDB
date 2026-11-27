@@ -155,11 +155,11 @@ async fn exec_upload_and_download(db_name: &str) -> anyhow::Result<()> {
     let result = outcome(|cb| conn.reducers.attach_then("forged".into(), forged, cb))?;
     ensure!(result.is_err(), "the module accepted a forged reference");
 
-    // Once deleted, the file's metadata is gone, but history keeps its bytes downloadable.
+    // Once deleted, the file can no longer be read.
     let result = outcome(|cb| conn.reducers.remove_then("greeting".into(), cb))?;
     result.map_err(|e| anyhow!("remove failed: {e}"))?;
     ensure!(files.metadata(file).await?.is_none());
-    ensure!(download(&files, file, None).await?.as_deref() == Some(&contents[..]));
+    ensure!(download(&files, file, None).await?.is_none());
 
     conn.disconnect()?;
     Ok(())

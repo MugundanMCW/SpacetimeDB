@@ -556,16 +556,6 @@ fn file_row_in<Row: for<'a> TryFrom<RowRef<'a>, Error = DatastoreError>>(
         .transpose()
 }
 
-/// Looks up the file `id` names, including a deleted file whose record hasn't been purged.
-///
-/// This doesn't check a read secret, so only the host may use it, for files it already knows about.
-pub fn servable_file_row(state: &impl StateView, id: FileId) -> Result<Option<StFileRow>, DatastoreError> {
-    if let Some(row) = live_file_row(state, id)? {
-        return Ok(Some(row));
-    }
-    Ok(file_row_in::<StFileDeletedRow>(state, ST_FILE_DELETED_ID, id)?.map(|(_, row)| row.file()))
-}
-
 /// Looks up the live file `id` names.
 pub fn live_file_row(state: &impl StateView, id: FileId) -> Result<Option<StFileRow>, DatastoreError> {
     Ok(file_row_in(state, ST_FILE_ID, id)?.map(|(_, row)| row))
@@ -583,18 +573,6 @@ fn secret_matches(row: &StFileRow, file_ref: FileRef) -> bool {
 /// Looks up the live file `file_ref` names, if its read secret matches.
 pub fn live_file_row_for_ref(state: &impl StateView, file_ref: FileRef) -> Result<Option<StFileRow>, DatastoreError> {
     Ok(live_file_row(state, file_ref.id_unchecked())?.filter(|row| secret_matches(row, file_ref)))
-}
-
-/// Looks up the file `file_ref` names, if its read secret matches, including a deleted file whose
-/// record hasn't been purged yet.
-///
-/// Downloads use this, so deleting a file doesn't revoke downloads while history still retains it,
-/// as the proposal specifies. To make deletion revoke downloads, use [`live_file_row_for_ref`] instead.
-pub fn servable_file_row_for_ref(
-    state: &impl StateView,
-    file_ref: FileRef,
-) -> Result<Option<StFileRow>, DatastoreError> {
-    Ok(servable_file_row(state, file_ref.id_unchecked())?.filter(|row| secret_matches(row, file_ref)))
 }
 
 /// The bytes of a staged file, if they haven't been persisted and cleaned up yet.
@@ -1770,7 +1748,7 @@ mod tests {
         assert_eq!(row.content_type.as_deref(), Some("text/plain"));
         let forged = FileRef::new(file_ref.id_unchecked(), file_ref.read_secret() ^ 1);
         assert!(stdb
-            .with_read_only(Workload::ForTests, |tx| servable_file_row_for_ref(tx, forged))?
+            .with_read_only(Workload::ForTests, |tx| live_file_row_for_ref(tx, forged))?
             .is_none());
 
         // A snapshot lists the file, so reclamation keeps it while the snapshot is retained.
@@ -1921,16 +1899,16 @@ mod tests {
         let deleted =
             stdb.with_auto_commit(Workload::ForTests, |tx| delete_file(&stdb, tx, original.id_unchecked()))?;
         assert!(deleted);
-        let (live, servable, copy_row) = stdb.with_read_only(Workload::ForTests, |tx| -> Result<_, DBError> {
+        let (live, deleted_row, copy_row) = stdb.with_read_only(Workload::ForTests, |tx| -> Result<_, DBError> {
             Ok((
                 live_file_row_for_ref(tx, original)?,
-                servable_file_row_for_ref(tx, original)?,
+                file_row_in::<StFileDeletedRow>(tx, ST_FILE_DELETED_ID, original.id_unchecked())?,
                 live_file_row_for_ref(tx, copy)?,
             ))
         })?;
-        // The original is gone to modules, but its record stays until it's purged, so it still downloads.
+        // The original is gone, but its record stays until it's purged, so reclamation keeps its bytes.
         assert!(live.is_none());
-        assert!(servable.is_some(), "the record stays");
+        assert!(deleted_row.is_some(), "the record stays");
         assert_eq!(
             copy_row.expect("the copy survives").content_hash,
             content_hash(b"shared")

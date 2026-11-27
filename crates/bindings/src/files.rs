@@ -177,7 +177,8 @@ impl Files<'_> {
 
     /// Deletes the live file `id`. Returns `false` if there was none.
     ///
-    /// Deleting a file doesn't revoke downloads of bytes that history still retains.
+    /// Deleting a file revokes its downloads at once. Its bytes stay as long as history needs them,
+    /// so reverting the database to before the deletion restores the file.
     pub fn delete(&self, id: FileId) -> Result<bool, FileError> {
         Ok(sys::file_delete(id.0.to_le_bytes())?)
     }
