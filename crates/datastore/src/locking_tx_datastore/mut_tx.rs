@@ -627,6 +627,15 @@ impl MutTxId {
         }
     }
 
+    /// Record that a view reads the rows of `table_id` whose column `col` is `value`, so that the view
+    /// is re-evaluated only when such a row changes.
+    pub fn record_column_eq(&mut self, op: &FuncCallType, table_id: TableId, col: ColId, value: AlgebraicValue) {
+        if let FuncCallType::View(view) = op {
+            self.read_sets
+                .insert_index_scan(table_id, col.into(), value, view.clone());
+        }
+    }
+
     /// Replace the committed read set for `call` with the read set recorded in this transaction.
     ///
     /// This is transaction-local state. If the transaction rolls back, the committed read set is
@@ -3657,6 +3666,13 @@ impl MutTxId {
         .next()
         .and_then(Result::ok)
         .map(|row| row.pointer())
+    }
+
+    /// The offset this transaction will have if it commits and consumes one.
+    ///
+    /// No other transaction can commit while this one holds the write lock, so the offset can't change.
+    pub fn next_tx_offset(&self) -> u64 {
+        self.committed_state_write_lock.next_tx_offset
     }
 
     pub fn insert_via_serialize_bsatn<'a, T: Serialize>(

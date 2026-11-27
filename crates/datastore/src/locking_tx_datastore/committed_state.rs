@@ -32,11 +32,13 @@ use crate::{
     locking_tx_datastore::ViewCallInfo,
     system_tables::{
         ST_COLUMN_ACCESSOR_ID, ST_COLUMN_ACCESSOR_IDX, ST_CONNECTION_CREDENTIALS_ID, ST_CONNECTION_CREDENTIALS_IDX,
-        ST_ENV_ID, ST_ENV_IDX, ST_EVENT_TABLE_ID, ST_EVENT_TABLE_IDX, ST_INBOUND_MSG_ID, ST_INBOUND_MSG_IDX,
+        ST_ENV_ID, ST_ENV_IDX, ST_EVENT_TABLE_ID, ST_EVENT_TABLE_IDX, ST_FILE_DELETED_ID, ST_FILE_DELETED_IDX,
+        ST_FILE_ID, ST_FILE_IDX, ST_FILE_STAGED_ID, ST_FILE_STAGED_IDX, ST_INBOUND_MSG_ID, ST_INBOUND_MSG_IDX,
         ST_INBOUND_STREAM_ID, ST_INBOUND_STREAM_IDX, ST_INDEX_ACCESSOR_ID, ST_INDEX_ACCESSOR_IDX, ST_OUTBOUND_MSG_ID,
         ST_OUTBOUND_MSG_IDX, ST_OUTBOUND_STREAM_ID, ST_OUTBOUND_STREAM_IDX, ST_OUTBOX_ID, ST_OUTBOX_IDX,
-        ST_TABLE_ACCESSOR_ID, ST_TABLE_ACCESSOR_IDX, ST_VIEW_COLUMN_ID, ST_VIEW_COLUMN_IDX, ST_VIEW_ID, ST_VIEW_IDX,
-        ST_VIEW_PARAM_ID, ST_VIEW_PARAM_IDX, ST_VIEW_SUB_ID, ST_VIEW_SUB_IDX,
+        ST_TABLE_ACCESSOR_ID, ST_TABLE_ACCESSOR_IDX, ST_UPLOAD_ID, ST_UPLOAD_IDX, ST_VIEW_COLUMN_ID,
+        ST_VIEW_COLUMN_IDX, ST_VIEW_ID, ST_VIEW_IDX, ST_VIEW_PARAM_ID, ST_VIEW_PARAM_IDX, ST_VIEW_SUB_ID,
+        ST_VIEW_SUB_IDX,
     },
 };
 use anyhow::anyhow;
@@ -397,6 +399,10 @@ impl CommittedState {
         self.create_table(ST_INBOUND_MSG_ID, schemas[ST_INBOUND_MSG_IDX].clone());
         self.create_table(ST_OUTBOX_ID, schemas[ST_OUTBOX_IDX].clone());
         self.create_table(ST_TABLE_CACHE_POLICY_ID, schemas[ST_TABLE_CACHE_POLICY_IDX].clone());
+        self.create_table(ST_FILE_ID, schemas[ST_FILE_IDX].clone());
+        self.create_table(ST_FILE_STAGED_ID, schemas[ST_FILE_STAGED_IDX].clone());
+        self.create_table(ST_UPLOAD_ID, schemas[ST_UPLOAD_IDX].clone());
+        self.create_table(ST_FILE_DELETED_ID, schemas[ST_FILE_DELETED_IDX].clone());
 
         // Insert the sequences into `st_sequences`
         let (st_sequences, blob_store) =

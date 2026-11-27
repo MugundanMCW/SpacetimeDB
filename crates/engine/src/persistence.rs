@@ -14,6 +14,7 @@ use spacetimedb_lib::Identity;
 use spacetimedb_runtime::Handle;
 
 use super::{
+    files::DatabaseFiles,
     relational_db::{self, Txdata},
     snapshot::{self, SnapshotWorker},
 };
@@ -38,6 +39,86 @@ pub struct CommitlogConfig {
     pub offset_index_require_segment_fsync: Option<bool>,
     pub preallocate_segments: Option<bool>,
     pub write_buffer_size: Option<NonZeroUsize>,
+}
+
+/// Where a database keeps the bytes of its files, exposed through server config as `[file-store]`.
+///
+/// By default they live in the replica directory. With `[file-store.s3]`, they live in an
+/// S3-compatible bucket instead, under `{prefix}{database identity}/`. The limits on files that
+/// transactions create are set here too, as `max-tx-created-bytes` and `max-staged-bytes`.
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub struct FileStoreConfig {
+    pub s3: Option<S3FileStoreConfig>,
+    #[serde(flatten)]
+    pub limits: crate::files::FileLimits,
+}
+
+/// An S3-compatible bucket for file bytes.
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub struct S3FileStoreConfig {
+    pub endpoint: String,
+    #[serde(default = "default_region")]
+    pub region: String,
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+    /// Static credentials. Omit both to take credentials from the environment, as other AWS clients
+    /// do: `AWS_*` variables, a web identity token, or the instance's role.
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<String>,
+    /// Send unsigned requests, for a local server that accepts them.
+    #[serde(default)]
+    pub unsigned: bool,
+}
+
+fn default_region() -> String {
+    "us-east-1".into()
+}
+
+/// Opens the store for the files of the database `database_identity`, as `config` says:
+/// in `files_dir`, or in the configured bucket under `{prefix}{database identity}/`.
+///
+/// Uploads to a bucket are spooled and hashed in `files_dir` first.
+pub async fn open_database_files(
+    config: &FileStoreConfig,
+    files_dir: spacetimedb_paths::server::FileStoreDir,
+    database_identity: Identity,
+    runtime: &Handle,
+) -> anyhow::Result<Arc<DatabaseFiles>> {
+    let store: Arc<dyn spacetimedb_file_store::FileStore> = match config.s3.clone() {
+        None => Arc::new(
+            asyncify(runtime, move || {
+                spacetimedb_file_store::LocalFileStore::open(files_dir.0)
+            })
+            .await?,
+        ),
+        Some(s3) => {
+            let config = spacetimedb_file_store::S3Config {
+                endpoint: s3.endpoint,
+                region: s3.region,
+                bucket: s3.bucket,
+                prefix: format!("{}{}/", s3.prefix, database_identity.to_hex()),
+                credentials: match (s3.access_key_id, s3.secret_access_key) {
+                    (Some(access_key_id), Some(secret_access_key)) => spacetimedb_file_store::S3Credentials::Static {
+                        access_key_id,
+                        secret_access_key,
+                    },
+                    _ if s3.unsigned => spacetimedb_file_store::S3Credentials::Unsigned,
+                    _ => spacetimedb_file_store::S3Credentials::FromEnvironment,
+                },
+            };
+            let spools = files_dir.0.join("spools");
+            Arc::new(
+                asyncify(runtime, move || {
+                    spacetimedb_file_store::S3FileStore::open(config, spools)
+                })
+                .await?,
+            )
+        }
+    };
+    Ok(DatabaseFiles::new(store, runtime.clone(), config.limits))
 }
 
 impl DurabilityConfig {
@@ -96,9 +177,15 @@ pub struct Persistent {
     pub disk_size: DiskSizeFn,
     pub snapshots: Option<SnapshotWorker>,
     pub runtime: Handle,
+    /// Where the database keeps the bytes of its files, if it supports File Storage.
+    ///
+    /// When set, the database wraps [`Self::durability`] in a [`crate::files::FileGatedDurability`],
+    /// so that a transaction is reported durable only once its files are persisted.
+    pub files: Option<Arc<DatabaseFiles>>,
 }
 
 impl Persistent {
+    #[allow(clippy::type_complexity)]
     pub fn unzip(
         this: Option<Self>,
     ) -> (
@@ -106,6 +193,7 @@ impl Persistent {
         Option<DiskSizeFn>,
         Option<SnapshotWorker>,
         Option<Handle>,
+        Option<Arc<DatabaseFiles>>,
     ) {
         match this {
             Some(Self {
@@ -113,8 +201,9 @@ impl Persistent {
                 disk_size,
                 snapshots,
                 runtime,
-            }) => (Some(durability), Some(disk_size), snapshots, Some(runtime)),
-            None => (None, None, None, None),
+                files,
+            }) => (Some(durability), Some(disk_size), snapshots, Some(runtime), files),
+            None => (None, None, None, None, None),
         }
     }
 
@@ -145,9 +234,20 @@ impl Persistence {
                 disk_size,
                 snapshots,
                 runtime,
+                files: None,
             }),
             table_storage,
         }
+    }
+
+    /// Enables File Storage, keeping file bytes in `files`.
+    ///
+    /// Has no effect on an ephemeral database, which has no durability to gate.
+    pub fn with_files(mut self, files: Arc<DatabaseFiles>) -> Self {
+        if let Some(persistent) = &mut self.persistent {
+            persistent.files = Some(files);
+        }
+        self
     }
 
     pub fn ephemeral(table_storage: TieredStorageConfig) -> Self {
@@ -191,6 +291,7 @@ pub struct LocalPersistenceProvider {
     durability: DurabilityConfig,
     page_pool: PagePool,
     table_storage: Option<Arc<OpenTableStorage>>,
+    file_store: FileStoreConfig,
 }
 
 impl LocalPersistenceProvider {
@@ -200,7 +301,13 @@ impl LocalPersistenceProvider {
             durability: DurabilityConfig::default(),
             page_pool,
             table_storage: None,
+            file_store: FileStoreConfig::default(),
         }
+    }
+
+    pub fn with_file_store_config(mut self, file_store: FileStoreConfig) -> Self {
+        self.file_store = file_store;
+        self
     }
 
     pub fn with_durability_config(mut self, durability: DurabilityConfig) -> Self {
@@ -228,6 +335,7 @@ impl PersistenceProvider for LocalPersistenceProvider {
     async fn persistent(&self, database: &Database, replica_id: u64) -> anyhow::Result<Persistence> {
         let database_identity = database.database_identity;
         let replica_dir = self.data_dir.replica(replica_id);
+        let files_dir = replica_dir.files();
         let snapshot_dir = replica_dir.snapshots();
         let runtime = Handle::tokio_current();
         let snapshot_worker = asyncify(&runtime, move || {
@@ -265,13 +373,12 @@ impl PersistenceProvider for LocalPersistenceProvider {
             runtime.clone(),
         ));
 
-        Ok(Persistence::persistent(
-            durability,
-            disk_size,
-            Some(snapshot_worker),
-            table_storage,
-            runtime,
-        ))
+        let files = open_database_files(&self.file_store, files_dir, database_identity, &runtime).await?;
+
+        Ok(
+            Persistence::persistent(durability, disk_size, Some(snapshot_worker), table_storage, runtime)
+                .with_files(files),
+        )
     }
 
     async fn ephemeral(&self, _database: &Database, _replica_id: u64) -> anyhow::Result<Persistence> {
