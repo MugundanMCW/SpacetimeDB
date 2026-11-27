@@ -13,6 +13,7 @@ namespace SpacetimeDB.Internal
         Init,
         OnConnect,
         OnDisconnect,
-        AllowUpload,
+        AllowFileUpload,
+        AllowFileDelete,
     }
 }

@@ -1925,6 +1925,8 @@ pub struct DatabaseRoutes<S> {
     pub files_post: MethodRouter<S>,
     /// GET, HEAD: /database/:name_or_identity/files/:file_ref
     pub file_get: MethodRouter<S>,
+    /// DELETE: /database/:name_or_identity/files/:file_ref
+    pub file_delete: MethodRouter<S>,
     /// GET: /database/:name_or_identity/files/:file_ref/metadata
     pub file_metadata_get: MethodRouter<S>,
     /// GET: /database/:name_or_identity/files/uploads/:key
@@ -1966,6 +1968,7 @@ where
             http_route: any(handle_http_route::<S>),
             files_post: post(super::files::upload::<S>),
             file_get: get(super::files::download::<S>),
+            file_delete: delete(super::files::delete::<S>),
             file_metadata_get: get(super::files::metadata::<S>),
             file_upload_get: get(super::files::completed_upload::<S>),
         }
@@ -2058,6 +2061,7 @@ where
         let files_router = axum::Router::<S>::new()
             .route("/:name_or_identity/files", self.files_post)
             .route("/:name_or_identity/files/:file_ref", self.file_get)
+            .route("/:name_or_identity/files/:file_ref", self.file_delete)
             .route("/:name_or_identity/files/:file_ref/metadata", self.file_metadata_get)
             .route("/:name_or_identity/files/uploads/:key", self.file_upload_get)
             .route_layer(resolving_egress_metrics_middleware);

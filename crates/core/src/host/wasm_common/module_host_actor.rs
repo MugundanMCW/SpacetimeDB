@@ -10,11 +10,11 @@ use crate::host::host_controller::ReducerCallResultWithTxOffset;
 use crate::host::instance_env::{InstanceEnv, TxSlot};
 use crate::host::module_common::{build_common_module_from_raw, ModuleCommon};
 use crate::host::module_host::{
-    call_identity_connected, init_database, CallHttpHandlerParams, CallProcedureParams, CallReducerParams,
-    CallViewParams, ClientConnectedError, DatabaseUpdate, EventStatus, HttpHandlerCallError, IdcDeliveryFailure,
-    IdcMessageParams, IdcReducerCallOutcome, InitDatabaseResult, ModuleEvent, ModuleFunctionCall, ModuleInfo,
-    RefInstance, SqlCommand, SqlCommandResult, UpdateEnvironmentResult, ViewCallResult, ViewCommand, ViewCommandResult,
-    ViewOutcome,
+    call_allow_file_delete, call_identity_connected, init_database, CallHttpHandlerParams, CallProcedureParams,
+    CallReducerParams, CallViewParams, ClientConnectedError, DatabaseUpdate, EventStatus, FileDeleteOutcome,
+    HttpHandlerCallError, IdcDeliveryFailure, IdcMessageParams, IdcReducerCallOutcome, InitDatabaseResult, ModuleEvent,
+    ModuleFunctionCall, ModuleInfo, RefInstance, SqlCommand, SqlCommandResult, UpdateEnvironmentResult, ViewCallResult,
+    ViewCommand, ViewCommandResult, ViewOutcome,
 };
 use crate::host::scheduler::{CallScheduledFunctionResult, ScheduledFunctionParams};
 use crate::host::{
@@ -48,7 +48,7 @@ use spacetimedb_lib::db::raw_def::v9::{Lifecycle, ViewResultHeader};
 use spacetimedb_lib::de::DeserializeSeed;
 use spacetimedb_lib::identity::AuthCtx;
 use spacetimedb_lib::metrics::ExecutionMetrics;
-use spacetimedb_lib::{bsatn, http as st_http, ConnectionId, Hash, ProductType, RawModuleDef, Timestamp};
+use spacetimedb_lib::{bsatn, http as st_http, ConnectionId, FileRef, Hash, ProductType, RawModuleDef, Timestamp};
 use spacetimedb_metrics::utils::{HistogramExt, TimerGuard};
 use spacetimedb_primitives::{HttpHandlerId, ProcedureId, TableId, ViewFnPtr, ViewId};
 use spacetimedb_sats::algebraic_type::fmt::fmt_algebraic_type;
@@ -579,6 +579,27 @@ impl<T: WasmInstance> WasmModuleInstance<T> {
         let call_reducer = |tx, params| self.call_reducer_with_tx(tx, params);
         let mut trapped = false;
         let res = call_identity_connected(caller_auth, caller_connection_id, module, call_reducer, &mut trapped);
+        self.trapped = trapped;
+        res
+    }
+
+    pub fn call_allow_file_delete(
+        &mut self,
+        caller_identity: Identity,
+        caller_connection_id: ConnectionId,
+        file_ref: FileRef,
+    ) -> Result<FileDeleteOutcome, ReducerCallError> {
+        let module = &self.common.info.clone();
+        let call_reducer = |tx, params| self.call_reducer_with_tx(tx, params);
+        let mut trapped = false;
+        let res = call_allow_file_delete(
+            caller_identity,
+            caller_connection_id,
+            file_ref,
+            module,
+            call_reducer,
+            &mut trapped,
+        );
         self.trapped = trapped;
         res
     }

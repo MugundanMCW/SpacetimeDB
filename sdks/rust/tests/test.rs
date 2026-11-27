@@ -467,6 +467,11 @@ mod file_tests {
     fn rejected_uploads() {
         make_test("rejected-uploads").run();
     }
+
+    #[test]
+    fn client_deletes() {
+        make_test("client-deletes").run();
+    }
 }
 
 /// Tests of event table functionality, using <./event-table-client> and <../../../modules/sdk-test>.

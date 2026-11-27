@@ -16,7 +16,7 @@ use http::{header, HeaderMap, HeaderValue, StatusCode};
 use serde::Deserialize;
 use spacetimedb::db::files::{self as engine_files, DatabaseFiles};
 use spacetimedb::db::relational_db::RelationalDB;
-use spacetimedb::host::module_host::UploadedFileRecorded;
+use spacetimedb::host::module_host::{FileDeleteOutcome, UploadedFileRecorded};
 use spacetimedb::host::{ModuleHost, ReducerOutcome};
 use spacetimedb_datastore::execution_context::Workload;
 use spacetimedb_datastore::system_tables::{IdentityViaU256, StFileRow, StUploadRow, TimestampViaI64};
@@ -163,10 +163,10 @@ fn store_unavailable(e: impl std::fmt::Display) -> ErrorResponse {
     error(StatusCode::SERVICE_UNAVAILABLE, "the file store is unavailable")
 }
 
-fn no_allow_upload() -> ErrorResponse {
+fn no_allow_file_upload() -> ErrorResponse {
     error(
         StatusCode::FORBIDDEN,
-        "this database doesn't accept uploads: it defines no allow_upload reducer",
+        "this database doesn't accept uploads: it defines no allow_file_upload reducer",
     )
 }
 
@@ -186,14 +186,14 @@ async fn database_files<S: ControlStateDelegate + NodeDelegate>(
 
 #[derive(Deserialize)]
 pub struct UploadParams {
-    /// A token for `allow_upload` to check, for uploads that aren't authorized by an identity.
+    /// A token for `allow_file_upload` to check, for uploads that aren't authorized by an identity.
     /// It can't be `?token=`, which every route reads as the caller's identity token.
     upload_token: Option<String>,
 }
 
 /// `POST /v1/database/:name_or_identity/files`
 ///
-/// Uploads one file in a single streaming request. The module's `allow_upload` reducer decides
+/// Uploads one file in a single streaming request. The module's `allow_file_upload` reducer decides
 /// whether to accept it before any bytes are read. The response arrives once the bytes are
 /// persisted and the file's `st_file` row is durable.
 pub async fn upload<S: ControlStateDelegate + NodeDelegate>(
@@ -284,14 +284,14 @@ async fn upload_inner<S: ControlStateDelegate + NodeDelegate>(
             "too many uploads are in progress",
         ))
     })?;
-    // `allow_upload` accepted the first attempt. Receive the body only to check it's the same file.
+    // `allow_file_upload` accepted the first attempt. Receive the body only to check it's the same file.
     if let Some(file_id) = retry_of {
         let spooled = receive_body(&files, body, declared_size, expected_sha256).await?;
         return uploaded_file_response(&db, file_id, StatusCode::CREATED, Some(spooled.hash())).await;
     }
 
-    if !module.accepts_uploads() {
-        return Err(no_allow_upload());
+    if !module.accepts_file_uploads() {
+        return Err(no_allow_file_upload());
     }
     // An upload authorized only by an upload token gets a new identity, as a client that connects without
     // an identity token does.
@@ -301,7 +301,7 @@ async fn upload_inner<S: ControlStateDelegate + NodeDelegate>(
     };
     let sender = auth.claims.identity;
 
-    // Decide before reading the body. The file's ID is fixed now, so `allow_upload` can record it.
+    // Decide before reading the body. The file's ID is fixed now, so `allow_file_upload` can record it.
     let file_ref = engine_files::mint_file_ref();
     let request = UploadRequest {
         file_id: file_ref.id_unchecked(),
@@ -309,16 +309,16 @@ async fn upload_inner<S: ControlStateDelegate + NodeDelegate>(
         content_type: content_type.clone(),
         token,
     };
-    // The uploader connects for the call, as for a reducer called over HTTP, so `allow_upload` sees its JWT.
+    // The uploader connects for the call, as for a reducer called over HTTP, so `allow_file_upload` sees its JWT.
     let outcome = with_connection(
         module.clone(),
         auth.into(),
         sender,
         async move |module: ModuleHost, sender: Identity, connection_id: ConnectionId| match module
-            .call_allow_upload(sender, connection_id, &request)
+            .call_allow_file_upload(sender, connection_id, &request)
             .await
         {
-            Ok(None) => Err(no_allow_upload()),
+            Ok(None) => Err(no_allow_file_upload()),
             Ok(Some(result)) => Ok(result.outcome),
             Err(e) => Err(log_and_500(e)),
         },
@@ -753,6 +753,55 @@ pub async fn metadata<S: ControlStateDelegate + NodeDelegate>(
         "content_type": metadata.content_type(),
     }))
     .into_response())
+}
+
+/// `DELETE /v1/database/:name_or_identity/files/:file_ref`
+///
+/// Deletes a live file if the module's `allow_file_delete` reducer agrees. The reducer runs in the
+/// transaction that deletes the file, so a refusal leaves both the file and the module's tables as
+/// they were.
+pub async fn delete<S: ControlStateDelegate + NodeDelegate>(
+    State(ctx): State<S>,
+    Extension(ResolvedDatabase(database)): Extension<ResolvedDatabase>,
+    auth: SpacetimeAuthHeader,
+    Path(FileParams { file_ref }): Path<FileParams>,
+) -> axum::response::Result<Response> {
+    let not_found = || error(StatusCode::NOT_FOUND, "no such file");
+    let Some(auth) = auth.get() else {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "deleting a file needs an Authorization header",
+        ));
+    };
+    let file_ref: FileRef = file_ref.parse().map_err(|_| not_found())?;
+    let (_db, _files, module) = database_files(&ctx, &database).await?;
+    let sender = auth.claims.identity;
+    let outcome = with_connection(
+        module,
+        auth.into(),
+        sender,
+        async move |module: ModuleHost, sender: Identity, connection_id: ConnectionId| {
+            module
+                .call_allow_file_delete(sender, connection_id, file_ref)
+                .await
+                .map_err(log_and_500)
+        },
+    )
+    .await?;
+    match outcome {
+        FileDeleteOutcome::NotAllowed => Err(error(
+            StatusCode::FORBIDDEN,
+            "this database doesn't allow deleting files: it defines no allow_file_delete reducer",
+        )),
+        FileDeleteOutcome::NotFound => Err(not_found()),
+        FileDeleteOutcome::Called(ReducerOutcome::Committed) => Ok(StatusCode::NO_CONTENT.into_response()),
+        FileDeleteOutcome::Called(ReducerOutcome::Failed(message)) => {
+            Err(error(StatusCode::FORBIDDEN, message.to_string()))
+        }
+        FileDeleteOutcome::Called(ReducerOutcome::BudgetExceeded) => {
+            Err(error(StatusCode::PAYMENT_REQUIRED, "out of energy"))
+        }
+    }
 }
 
 #[cfg(test)]

@@ -66,8 +66,8 @@ fn my_gifts(ctx: &ViewContext) -> Vec<ReceivedGift> {
 ///
 /// It runs before any bytes arrive, and the host has already chosen the file's ID,
 /// so it records its sender, the uploader, as the file's owner.
-#[spacetimedb::reducer(allow_upload)]
-fn allow_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
+#[spacetimedb::reducer(allow_file_upload)]
+fn allow_file_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
     if upload.size > UPLOAD_SIZE_MAX {
         return Err(format!("uploads are limited to {UPLOAD_SIZE_MAX} bytes"));
     }

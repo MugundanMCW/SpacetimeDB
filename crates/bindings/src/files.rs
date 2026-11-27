@@ -4,14 +4,31 @@
 //! any client that can read the row can download the file. Store a [`FileId`] instead where a row
 //! is visible to more people than the file should be.
 //!
-//! Clients usually upload files over HTTP, outside of any reducer, and the module's `allow_upload`
+//! Clients usually upload files over HTTP, outside of any reducer, and the module's `allow_file_upload`
 //! lifecycle reducer decides which uploads to accept:
 //!
 //! ```ignore
-//! #[spacetimedb::reducer(allow_upload)]
-//! fn allow_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
+//! #[spacetimedb::reducer(allow_file_upload)]
+//! fn allow_file_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
 //!     // As in any reducer, the sender is the caller: here, the uploader.
 //!     ctx.db.user().identity().find(ctx.sender()).ok_or("only registered users may upload")?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Clients can also delete files over HTTP if the module defines an `allow_file_delete` lifecycle
+//! reducer. It runs in the transaction that deletes the file, after the file is gone from
+//! [`ReducerContext::files`], so it can also clean up the module's references to the file. Returning
+//! an error refuses the deletion and rolls back the whole transaction:
+//!
+//! ```ignore
+//! #[spacetimedb::reducer(allow_file_delete)]
+//! fn allow_file_delete(ctx: &ReducerContext, file: FileId) -> Result<(), String> {
+//!     let avatar = ctx.db.avatar().file().find(file).ok_or("not an avatar")?;
+//!     if avatar.owner != ctx.sender() {
+//!         return Err("only the avatar's owner may delete it".into());
+//!     }
+//!     ctx.db.avatar().file().delete(file);
 //!     Ok(())
 //! }
 //! ```

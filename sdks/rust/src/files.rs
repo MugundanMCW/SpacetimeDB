@@ -116,7 +116,7 @@ pub enum FilesError {
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum UploadError {
-    /// The module's `allow_upload` reducer refused the upload.
+    /// The module's `allow_file_upload` reducer refused the upload.
     #[error("the upload was refused: {message}")]
     Rejected { message: String },
     /// The connection has no identity to upload as.
@@ -291,7 +291,7 @@ mod native {
         /// Uploads a new file, and returns its reference once its bytes are verified and durable
         /// and its `st_file` record is stored.
         ///
-        /// The module's `allow_upload` lifecycle reducer decides whether to accept it, before any
+        /// The module's `allow_file_upload` lifecycle reducer decides whether to accept it, before any
         /// bytes are sent. Failed attempts are retried with the same idempotency key, so they never
         /// create a second file.
         pub async fn upload(
@@ -447,6 +447,23 @@ mod native {
                 created_at,
                 content_type,
             )))
+        }
+
+        /// Deletes the file, if the module's `allow_file_delete` lifecycle reducer agrees.
+        ///
+        /// Returns `false` if there was no live file to delete. A refusal is a
+        /// [`FilesError::Status`] with status 403 and the reducer's message.
+        pub async fn delete(&self, file_ref: FileRef) -> Result<bool, FilesError> {
+            let request = self.authorize(self.client.delete(self.url(file_ref)));
+            let response = request.send().await.map_err(request_failed)?;
+            if response.status() == http::StatusCode::NOT_FOUND {
+                return Ok(false);
+            }
+            if !response.status().is_success() {
+                let (status, _, message) = failure(response).await;
+                return Err(FilesError::Status { status, message });
+            }
+            Ok(true)
         }
     }
 

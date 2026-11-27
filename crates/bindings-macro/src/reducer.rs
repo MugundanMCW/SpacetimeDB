@@ -18,7 +18,8 @@ enum LifecycleReducer {
     ClientConnected(Span),
     ClientDisconnected(Span),
     Update(Span),
-    AllowUpload(Span),
+    AllowFileUpload(Span),
+    AllowFileDelete(Span),
 }
 impl LifecycleReducer {
     fn to_lifecycle_value(&self) -> Option<TokenStream> {
@@ -26,12 +27,14 @@ impl LifecycleReducer {
         | Self::ClientConnected(span)
         | Self::ClientDisconnected(span)
         | Self::Update(span)
-        | Self::AllowUpload(span)) = *self;
+        | Self::AllowFileUpload(span)
+        | Self::AllowFileDelete(span)) = *self;
         let name = match self {
             Self::Init(_) => "Init",
             Self::ClientConnected(_) => "OnConnect",
             Self::ClientDisconnected(_) => "OnDisconnect",
-            Self::AllowUpload(_) => "AllowUpload",
+            Self::AllowFileUpload(_) => "AllowFileUpload",
+            Self::AllowFileDelete(_) => "AllowFileDelete",
             Self::Update(_) => return None,
         };
         let ident = Ident::new(name, span);
@@ -53,7 +56,8 @@ impl ReducerArgs {
                 sym::client_connected => set_lifecycle(LifecycleReducer::ClientConnected)?,
                 sym::client_disconnected => set_lifecycle(LifecycleReducer::ClientDisconnected)?,
                 sym::update => set_lifecycle(LifecycleReducer::Update)?,
-                sym::allow_upload => set_lifecycle(LifecycleReducer::AllowUpload)?,
+                sym::allow_file_upload => set_lifecycle(LifecycleReducer::AllowFileUpload)?,
+                sym::allow_file_delete => set_lifecycle(LifecycleReducer::AllowFileDelete)?,
                 sym::name => {
                     check_duplicate(&args.name, &meta)?;
                     args.name = Some(meta.value()?.parse()?);

@@ -243,7 +243,7 @@ impl FileMetadata {
     }
 }
 
-/// What the `#[reducer(allow_upload)]` lifecycle reducer learns about an upload before any bytes
+/// What the `#[reducer(allow_file_upload)]` lifecycle reducer learns about an upload before any bytes
 /// are accepted.
 ///
 /// A module enables uploads by defining that reducer, taking one `UploadRequest`.
@@ -254,9 +254,9 @@ impl FileMetadata {
 /// uploader's. An upload authorized only by an `?upload_token=` gets a new identity, as a client
 /// that connects without an identity token does.
 ///
-/// The decision holds for the whole upload: an upload that `allow_upload` accepted is recorded once
+/// The decision holds for the whole upload: an upload that `allow_file_upload` accepted is recorded once
 /// its bytes arrive, even if the module is republished in the meantime with a stricter
-/// `allow_upload`, or without one.
+/// `allow_file_upload`, or without one.
 #[derive(Clone, Debug, PartialEq, Eq, SpacetimeType)]
 #[sats(crate = crate)]
 pub struct UploadRequest {

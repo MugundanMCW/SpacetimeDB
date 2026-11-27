@@ -8,14 +8,14 @@ use spacetimedb_smoketests::{require_local_server, Smoketest};
 const MODULE_CODE: &str = r#"
 use spacetimedb::{FileId, FileRef, Identity, ReducerContext, Table, UploadRequest};
 
-/// Every upload `allow_upload` accepted, by the ID the file will have.
+/// Every upload `allow_file_upload` accepted, by the ID the file will have.
 #[spacetimedb::table(accessor = upload_log, public)]
 pub struct UploadLog {
     #[primary_key]
     file: FileId,
     size: u64,
     sender: Identity,
-    /// Whether `allow_upload` had a JWT for its sender.
+    /// Whether `allow_file_upload` had a JWT for its sender.
     sender_jwt: bool,
 }
 
@@ -28,7 +28,7 @@ pub struct Attachment {
     name: String,
 }
 
-#[spacetimedb::reducer(allow_upload)]
+#[spacetimedb::reducer(allow_file_upload)]
 pub fn check_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
     // The uploader is the sender, and the database never uploads.
     if ctx.sender_auth().is_internal() {
@@ -99,6 +99,22 @@ pub fn delete_named(ctx: &ReducerContext, name: String) -> Result<(), String> {
         return Err("the file was already gone".into());
     }
     ctx.db.attachment().id().delete(row.id);
+    Ok(())
+}
+
+/// Refuses to delete a file attached as "keep". Otherwise drops the file's attachments with it.
+#[spacetimedb::reducer(allow_file_delete)]
+pub fn check_delete(ctx: &ReducerContext, file: FileId) -> Result<(), String> {
+    // The file is already gone from `ctx.files()`.
+    if ctx.files().metadata(file).is_some() {
+        return Err("the file is still live".into());
+    }
+    for attachment in ctx.db.attachment().iter().filter(|a| a.file.id_unchecked() == file) {
+        if attachment.name == "keep" {
+            return Err("this file is kept".into());
+        }
+        ctx.db.attachment().id().delete(attachment.id);
+    }
     Ok(())
 }
 "#;
@@ -189,6 +205,14 @@ impl<'a> Files<'a> {
         request.send().unwrap()
     }
 
+    fn delete(&self, file_ref: &str, authorized: bool) -> reqwest::blocking::Response {
+        let mut request = self.client.delete(self.url(&format!("/{file_ref}")));
+        if authorized {
+            request = request.bearer_auth(self.test.read_token().unwrap());
+        }
+        request.send().unwrap()
+    }
+
     fn metadata(&self, file_ref: &str) -> reqwest::blocking::Response {
         self.client
             .get(self.url(&format!("/{file_ref}/metadata")))
@@ -233,7 +257,7 @@ fn test_file_storage() {
     let mut test = Smoketest::builder().module_code(MODULE_CODE).build();
     let files = Files::new(&test);
 
-    // Uploads need an identity or a token, and allow_upload's approval.
+    // Uploads need an identity or a token, and allow_file_upload's approval.
     assert_eq!(
         files.upload(b"hello", "text/plain", false).status(),
         StatusCode::UNAUTHORIZED
@@ -250,11 +274,11 @@ fn test_file_storage() {
     assert_eq!(header_ref, uploaded);
     assert_eq!(json["size"], 12);
 
-    // allow_upload's write committed, and only for the accepted upload.
+    // allow_file_upload's write committed, and only for the accepted upload.
     let log = test.sql("SELECT size FROM upload_log").unwrap();
     assert!(log.contains("12") && !log.contains("4"), "{log}");
 
-    // allow_upload runs as the uploader, with the uploader's JWT.
+    // allow_file_upload runs as the uploader, with the uploader's JWT.
     let authorized = test
         .sql("SELECT sender, sender_jwt FROM upload_log WHERE size = 12")
         .unwrap();
@@ -262,7 +286,7 @@ fn test_file_storage() {
     let uploader = identity_in(&authorized);
 
     // An identity token in the query string authenticates the uploader, as on every route, and
-    // isn't passed to allow_upload as an upload token.
+    // isn't passed to allow_file_upload as an upload token.
     let identity_query = format!("token={}", test.read_token().unwrap());
     assert_eq!(
         files
@@ -318,7 +342,7 @@ fn test_file_storage() {
     assert_eq!(metadata["content_type"], "text/plain");
 
     // Retrying an upload with its Idempotency-Key returns the same file, without asking
-    // allow_upload again or creating another file.
+    // allow_file_upload again or creating another file.
     let first = files.upload_keyed(b"keyed", "retry-me", true);
     assert_eq!(first.status(), StatusCode::CREATED);
     assert!(first.headers().get("spacetime-idempotent-replay").is_none());
@@ -329,7 +353,7 @@ fn test_file_storage() {
     let retried: serde_json::Value = retry.json().unwrap();
     assert_eq!(retried["file_ref"], keyed["file_ref"]);
     let logged = test.sql("SELECT size FROM upload_log WHERE size = 5").unwrap();
-    assert_eq!(logged.matches(" 5").count(), 1, "allow_upload ran once: {logged}");
+    assert_eq!(logged.matches(" 5").count(), 1, "allow_file_upload ran once: {logged}");
     // Reusing the key for different contents is refused, rather than answered with the first file.
     let reused = files.upload_keyed(b"other", "retry-me", true);
     assert_eq!(reused.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -360,7 +384,7 @@ fn test_file_storage() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    // A module can resolve an uploaded file's ID, which allow_upload recorded, to its reference.
+    // A module can resolve an uploaded file's ID, which allow_file_upload recorded, to its reference.
     test.call("attach_uploads", &[]).unwrap();
     assert_eq!(attachment_key(&test, "upload-12"), uploaded);
 
@@ -369,7 +393,7 @@ fn test_file_storage() {
     assert_eq!(attachment_key(&test, "pasted"), uploaded);
     assert!(test.call("attach", &[&forge(&uploaded), "\"forged\""]).is_err());
 
-    // Clients can't call the allow_upload lifecycle reducer themselves.
+    // Clients can't call the allow_file_upload lifecycle reducer themselves.
     assert!(test.call("check_upload", &[]).is_err());
 
     // A reducer creates a file. Confirmed reads see it only once its bytes are persisted,
@@ -450,6 +474,42 @@ impl std::io::Read for HeldBody {
 
 /// Resetting a database while an upload's bytes arrive must not leave the new database waiting for
 /// bytes that went to the old one's store.
+/// Clients delete files through `allow_file_delete`, which runs in the deleting transaction.
+#[test]
+fn test_file_storage_client_deletes() {
+    require_local_server!();
+    let test = Smoketest::builder().module_code(MODULE_CODE).build();
+    let files = Files::new(&test);
+    let upload = |body: &[u8]| -> String {
+        let response = files.upload(body, "text/plain", true);
+        assert_eq!(response.status(), StatusCode::CREATED);
+        response.json::<serde_json::Value>().unwrap()["file_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let kept = upload(b"kept");
+    let loose = upload(b"loose");
+    test.call("attach", &[&kept, "\"keep\""]).unwrap();
+    test.call("attach", &[&loose, "\"loose\""]).unwrap();
+
+    assert_eq!(files.delete(&loose, false).status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(files.delete(&forge(&loose), true).status(), StatusCode::NOT_FOUND);
+
+    // A refusal rolls back the deletion.
+    let refused = files.delete(&kept, true);
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(refused.text().unwrap().contains("this file is kept"));
+    assert_eq!(files.metadata(&kept).status(), StatusCode::OK);
+
+    // An approval commits the deletion with the module's cleanup.
+    assert_eq!(files.delete(&loose, true).status(), StatusCode::NO_CONTENT);
+    assert_eq!(files.metadata(&loose).status(), StatusCode::NOT_FOUND);
+    let names = test.sql("SELECT name FROM attachment").unwrap();
+    assert!(names.contains("keep") && !names.contains("loose"), "{names}");
+    assert_eq!(files.delete(&loose, true).status(), StatusCode::NOT_FOUND);
+}
+
 #[test]
 fn test_file_storage_upload_across_a_reset() {
     require_local_server!();
@@ -476,11 +536,11 @@ fn test_file_storage_upload_across_a_reset() {
             .map(|response| response.status())
     });
 
-    // `allow_upload` runs before the body is read, so once it has logged the upload, the route is
+    // `allow_file_upload` runs before the body is read, so once it has logged the upload, the route is
     // waiting for the second half.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !test.sql("SELECT size FROM upload_log").unwrap().contains("11") {
-        assert!(std::time::Instant::now() < deadline, "allow_upload never ran");
+        assert!(std::time::Instant::now() < deadline, "allow_file_upload never ran");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let database = test.database_identity.clone().expect("published");
@@ -517,13 +577,13 @@ pub struct UploadedFile {
     content_type: Option<String>,
 }
 
-#[spacetimedb::reducer(allow_upload)]
+#[spacetimedb::reducer(allow_file_upload)]
 pub fn check_upload(ctx: &ReducerContext, upload: UploadRequest) -> Result<(), String> {
     ctx.db.upload_log().insert(UploadLog { file: upload.file_id, kind: 0 });
     Ok(())
 }
 
-/// Completed uploads, read from each file's metadata. `allow_upload` logs a file before its
+/// Completed uploads, read from each file's metadata. `allow_file_upload` logs a file before its
 /// bytes arrive, so a file appears here only once its upload has committed.
 #[spacetimedb::view(accessor = uploaded_file, public)]
 pub fn uploaded_file(ctx: &AnonymousViewContext) -> Vec<UploadedFile> {

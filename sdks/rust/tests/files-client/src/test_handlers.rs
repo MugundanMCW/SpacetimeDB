@@ -19,6 +19,7 @@ pub async fn dispatch(test: &str, db_name: &str) {
         "upload-and-download" => exec_upload_and_download(db_name).await,
         "reducer-created-files" => exec_reducer_created_files(db_name).await,
         "rejected-uploads" => exec_rejected_uploads(db_name).await,
+        "client-deletes" => exec_client_deletes(db_name).await,
         _ => panic!("Unknown test: {test}"),
     };
     if let Err(e) = result {
@@ -181,9 +182,38 @@ async fn exec_reducer_created_files(db_name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn exec_client_deletes(db_name: &str) -> anyhow::Result<()> {
+    let (conn, inserted) = connect(db_name)?;
+    let files = conn.files();
+
+    // The module's allow_file_delete reducer refuses to delete a file that a document names.
+    let named = files.upload(&b"named"[..], typed("text/plain")).await?;
+    let result = outcome(|cb| conn.reducers.attach_then("named".into(), named, cb))?;
+    result.map_err(|e| anyhow!("attach failed: {e}"))?;
+    recv(&inserted, "the document")?;
+    let refused = files.delete(named).await;
+    ensure!(
+        matches!(refused, Err(spacetimedb_sdk::FilesError::Status { status: 403, .. })),
+        "expected a refusal, got {refused:?}"
+    );
+    ensure!(
+        files.metadata(named).await?.is_some(),
+        "a refused delete removed the file"
+    );
+
+    // It allows deleting one that nothing names.
+    let loose = files.upload(&b"loose"[..], typed("text/plain")).await?;
+    ensure!(files.delete(loose).await?, "the file wasn't deleted");
+    ensure!(files.metadata(loose).await?.is_none());
+    ensure!(!files.delete(loose).await?, "a deleted file was deleted again");
+
+    conn.disconnect()?;
+    Ok(())
+}
+
 async fn exec_rejected_uploads(db_name: &str) -> anyhow::Result<()> {
     let (conn, _inserted) = connect(db_name)?;
-    // The module's allow_upload reducer refuses this content type.
+    // The module's allow_file_upload reducer refuses this content type.
     let result = conn.files().upload(&b"no"[..], typed("application/x-forbidden")).await;
     ensure!(
         matches!(result, Err(UploadError::Rejected { .. })),
