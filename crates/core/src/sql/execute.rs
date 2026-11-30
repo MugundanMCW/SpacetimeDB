@@ -155,6 +155,7 @@ fn run_inner<I: WasmInstance>(
                     | spacetimedb_datastore::system_tables::ST_FILE_STAGED_ID
                     | spacetimedb_datastore::system_tables::ST_UPLOAD_ID
                     | spacetimedb_datastore::system_tables::ST_FILE_DELETED_ID
+                    | spacetimedb_datastore::system_tables::ST_FILE_STORAGE_ID
             ) {
                 return Err(anyhow!("Files can only be changed through File Storage").into());
             }

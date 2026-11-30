@@ -588,9 +588,10 @@ pub fn staged_bytes(state: &impl StateView, hash: Hash) -> Result<Option<Box<[u8
         .transpose()
 }
 
-/// Inserts a new file row.
+/// Inserts a new file row, and counts it in the `st_file_storage` totals.
 pub fn insert_file_row(tx: &mut MutTx, row: &StFileRow) -> Result<(), DBError> {
     tx.insert_via_serialize_bsatn(ST_FILE_ID, row)?;
+    tx.update_file_storage(|totals| totals.with_file_added(row.size))?;
     Ok(())
 }
 
@@ -754,9 +755,12 @@ pub fn delete_file(db: &RelationalDB, tx: &mut MutTx, id: FileId) -> Result<bool
     let Some((pointer, row)) = file_row_in::<StFileRow>(tx, ST_FILE_ID, id)? else {
         return Ok(false);
     };
+    let size = row.size;
     let deleted = StFileDeletedRow::new(row, tx.next_tx_offset());
-    db.delete(tx, ST_FILE_ID, [pointer]);
+    let removed = db.delete(tx, ST_FILE_ID, [pointer]);
+    assert_eq!(removed, 1, "the live row just found must be deleted");
     tx.insert_via_serialize_bsatn(ST_FILE_DELETED_ID, &deleted)?;
+    tx.update_file_storage(|totals| totals.with_file_removed(size))?;
     Ok(true)
 }
 
@@ -1244,6 +1248,7 @@ mod tests {
     use crate::relational_db::tests_utils::TestDB;
     use async_trait::async_trait;
     use spacetimedb_commitlog::payload::txdata::{Mutations, Ops};
+    use spacetimedb_datastore::system_tables::StFileStorageRow;
     use spacetimedb_datastore::traits::IsolationLevel;
     use spacetimedb_durability::{Durability as _, Transaction};
     use spacetimedb_file_store::{ByteStream, LocalFileStore, Spool, Spooled, StoredObject};
@@ -1881,6 +1886,99 @@ mod tests {
             Err(CopyFileError::BytesMissing)
         ));
         let _ = stdb.rollback_mut_tx(tx);
+        Ok(())
+    }
+
+    /// The totals counted from scratch, which `st_file_storage` must always match.
+    fn counted_file_storage(stdb: &TestDB) -> anyhow::Result<StFileStorageRow> {
+        Ok(stdb.with_read_only(Workload::ForTests, |tx| -> Result<_, DBError> {
+            let mut totals = StFileStorageRow::default();
+            for row in tx.iter(ST_FILE_ID)? {
+                totals = totals.with_file_added(StFileRow::try_from(row?)?.size);
+            }
+            Ok(totals)
+        })?)
+    }
+
+    fn recorded_file_storage(stdb: &TestDB) -> anyhow::Result<StFileStorageRow> {
+        let tx = stdb.begin_mut_tx(IsolationLevel::Serializable, Workload::ForTests);
+        let totals = tx.file_storage()?;
+        let _ = stdb.rollback_mut_tx(tx);
+        Ok(totals)
+    }
+
+    /// Every change to `st_file` updates the totals in the same transaction, so they track creates,
+    /// copies and deletes, a rolled back transaction changes nothing, and they survive a restart.
+    #[test]
+    fn file_storage_totals_follow_st_file() -> anyhow::Result<()> {
+        let stdb = TestDB::durable_with_files()?;
+        let now = Timestamp::now();
+        let totals = |num_files, bytes_used_by_files| StFileStorageRow {
+            num_files,
+            bytes_used_by_files,
+        };
+        assert_eq!(recorded_file_storage(&stdb)?, totals(0, 0));
+
+        let files = stdb.files().unwrap();
+        let (first, _) = stdb.with_auto_commit(Workload::ForTests, |tx| -> Result<_, CopyFileError> {
+            let first = create_file(files, tx, b"shared", None, now)?;
+            let copy = copy_file(files, tx, first.id_unchecked(), now)?;
+            create_file(files, tx, b"other file", None, now)?;
+            Ok((first, copy))
+        })?;
+        assert_eq!(recorded_file_storage(&stdb)?, totals(3, 6 + 6 + 10));
+
+        // A rolled back transaction leaves the totals as they were.
+        let mut tx = stdb.begin_mut_tx(IsolationLevel::Serializable, Workload::ForTests);
+        create_file(files, &mut tx, b"never committed", None, now)?;
+        assert_eq!(tx.file_storage()?, totals(4, 6 + 6 + 10 + 15));
+        let _ = stdb.rollback_mut_tx(tx);
+        assert_eq!(recorded_file_storage(&stdb)?, totals(3, 6 + 6 + 10));
+
+        stdb.with_auto_commit(Workload::ForTests, |tx| delete_file(&stdb, tx, first.id_unchecked()))?;
+        assert_eq!(recorded_file_storage(&stdb)?, totals(2, 6 + 10));
+        assert_eq!(recorded_file_storage(&stdb)?, counted_file_storage(&stdb)?);
+
+        let stdb = stdb.reopen()?;
+        assert_eq!(recorded_file_storage(&stdb)?, totals(2, 6 + 10));
+        Ok(())
+    }
+
+    /// Billing meters live files at their full size, so a copy counts again though it shares the
+    /// original's bytes, and a deleted file stops counting though its bytes are kept.
+    #[test]
+    fn file_storage_gauges_count_live_files() -> anyhow::Result<()> {
+        use spacetimedb_datastore::db_metrics::data_size::DATA_SIZE_METRICS;
+
+        let stdb = TestDB::durable_with_files()?;
+        let now = Timestamp::now();
+        let files = stdb.files().unwrap();
+        let gauges = || {
+            stdb.update_data_size_metrics();
+            let identity = stdb.database_identity();
+            (
+                DATA_SIZE_METRICS
+                    .data_size_file_storage_num_files
+                    .with_label_values(&identity)
+                    .get(),
+                DATA_SIZE_METRICS
+                    .data_size_file_storage_bytes_used_by_files
+                    .with_label_values(&identity)
+                    .get(),
+            )
+        };
+        assert_eq!(gauges(), (0, 0));
+
+        let original = stdb.with_auto_commit(Workload::ForTests, |tx| -> Result<_, CopyFileError> {
+            let original = create_file(files, tx, b"shared", None, now)?;
+            copy_file(files, tx, original.id_unchecked(), now)?;
+            create_file(files, tx, b"other file", None, now)?;
+            Ok(original)
+        })?;
+        assert_eq!(gauges(), (3, 6 + 6 + 10));
+
+        stdb.with_auto_commit(Workload::ForTests, |tx| delete_file(&stdb, tx, original.id_unchecked()))?;
+        assert_eq!(gauges(), (2, 6 + 10));
         Ok(())
     }
 

@@ -13,11 +13,13 @@ use axum::response::{ErrorResponse, IntoResponse, Response};
 use axum::Extension;
 use futures::TryStreamExt;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
+use http_body_util::BodyExt;
 use serde::Deserialize;
 use spacetimedb::db::files::{self as engine_files, DatabaseFiles};
 use spacetimedb::db::relational_db::RelationalDB;
 use spacetimedb::host::module_host::{FileDeleteOutcome, UploadedFileRecorded};
 use spacetimedb::host::{ModuleHost, ReducerOutcome};
+use spacetimedb_datastore::db_metrics::DB_METRICS;
 use spacetimedb_datastore::execution_context::Workload;
 use spacetimedb_datastore::system_tables::{IdentityViaU256, StFileRow, StUploadRow, TimestampViaI64};
 use spacetimedb_lib::{ConnectionId, FileRef, Identity, Timestamp, UploadRequest};
@@ -675,7 +677,25 @@ async fn download_inner<S: ControlStateDelegate + NodeDelegate>(
         }
         Err(e) => return Err(store_unavailable(e)),
     };
+    let body = count_download_bytes(database.database_identity, body);
     builder.status(status).body(body).map_err(log_and_500)
+}
+
+/// Counts `body`'s bytes into `spacetime_file_storage_download_bytes_total` as they are sent, so
+/// a download the client abandons counts what was sent before it stopped, not the whole file.
+///
+/// Billing needs this counter to only ever grow, so unlike the response-size metric, its labels are
+/// never removed when a database's host exits.
+fn count_download_bytes(database_identity: Identity, body: Body) -> Body {
+    let counter = DB_METRICS
+        .file_storage_download_bytes
+        .with_label_values(&database_identity);
+    Body::new(body.map_frame(move |frame| {
+        if let Some(data) = frame.data_ref() {
+            counter.inc_by(data.len() as u64);
+        }
+        frame
+    }))
 }
 
 /// Reads `range` of the object `hash` from the store, or for a HEAD request, which has no body,
@@ -804,6 +824,18 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::RANGE, HeaderValue::from_str(value).unwrap());
         parse_range(&headers, len)
+    }
+
+    #[tokio::test]
+    async fn counts_downloaded_body_bytes_as_sent() {
+        let identity = Identity::from_byte_array([7; 32]);
+        let counter = DB_METRICS.file_storage_download_bytes.with_label_values(&identity);
+        let chunks: Vec<std::io::Result<bytes::Bytes>> = vec![Ok("hello ".into()), Ok("world".into())];
+        let body = count_download_bytes(identity, Body::from_stream(futures::stream::iter(chunks)));
+        assert_eq!(counter.get(), 0, "nothing is counted before it is sent");
+        let sent = body.collect().await.unwrap().to_bytes();
+        assert_eq!(&sent[..], b"hello world");
+        assert_eq!(counter.get(), 11);
     }
 
     #[test]

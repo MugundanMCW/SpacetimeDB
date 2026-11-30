@@ -1900,6 +1900,12 @@ where
     let _ = DATA_SIZE_METRICS
         .data_size_blob_store_bytes_used_by_blobs
         .remove_label_values(db);
+    let _ = DATA_SIZE_METRICS
+        .data_size_file_storage_num_files
+        .remove_label_values(db);
+    let _ = DATA_SIZE_METRICS
+        .data_size_file_storage_bytes_used_by_files
+        .remove_label_values(db);
 
     WasmMemoryBytesMetric::remove_all_metric_label_values_for_database(db);
     V8HeapMetrics::remove_all_metric_label_values_for_database(db);

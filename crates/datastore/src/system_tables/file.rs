@@ -13,6 +13,10 @@
 //! to the file store. Keeping them in a table puts them in the commitlog with the transaction that
 //! created them, so a crash before the upload finishes loses nothing. The host deletes the row once
 //! the bytes are persisted.
+//!
+//! `st_file_storage` holds one row with the count and total size of the files in `st_file`, updated
+//! in the same transaction as every change to `st_file`, so that measuring File Storage doesn't scan
+//! every file. A database with no row has no files.
 use super::*;
 
 pub const ST_FILE_ID: TableId = TableId(28);
@@ -23,6 +27,8 @@ pub const ST_UPLOAD_ID: TableId = TableId(30);
 pub const ST_UPLOAD_NAME: &str = "st_upload";
 pub const ST_FILE_DELETED_ID: TableId = TableId(31);
 pub const ST_FILE_DELETED_NAME: &str = "st_file_deleted";
+pub const ST_FILE_STORAGE_ID: TableId = TableId(32);
+pub const ST_FILE_STORAGE_NAME: &str = "st_file_storage";
 
 st_fields_enum!(enum StFileFields {
     "file_id", FileId = 0,
@@ -201,6 +207,59 @@ impl From<StUploadRow> for ProductValue {
     }
 }
 
+st_fields_enum!(enum StFileStorageFields {
+    "num_files", NumFiles = 0,
+    "bytes_used_by_files", BytesUsedByFiles = 1,
+});
+
+/// The single row of `st_file_storage`: totals over `st_file`. Each file counts at its full size,
+/// even when it shares its content with another file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, SpacetimeType)]
+#[sats(crate = spacetimedb_lib)]
+pub struct StFileStorageRow {
+    pub num_files: u64,
+    pub bytes_used_by_files: u64,
+}
+
+impl StFileStorageRow {
+    pub fn with_file_added(self, size: u64) -> Self {
+        Self {
+            num_files: self.num_files.checked_add(1).expect("file count overflows a u64"),
+            bytes_used_by_files: self
+                .bytes_used_by_files
+                .checked_add(size)
+                .expect("file bytes overflow a u64"),
+        }
+    }
+
+    /// Removing a file the totals don't include means they're out of step with `st_file`.
+    pub fn with_file_removed(self, size: u64) -> Self {
+        assert!(self.num_files > 0, "removing a file from empty File Storage totals");
+        assert!(
+            self.bytes_used_by_files >= size,
+            "removing {size} bytes from File Storage totals of {}",
+            self.bytes_used_by_files
+        );
+        Self {
+            num_files: self.num_files - 1,
+            bytes_used_by_files: self.bytes_used_by_files - size,
+        }
+    }
+}
+
+impl TryFrom<RowRef<'_>> for StFileStorageRow {
+    type Error = DatastoreError;
+    fn try_from(row: RowRef<'_>) -> Result<Self, Self::Error> {
+        read_via_bsatn(row)
+    }
+}
+
+impl From<StFileStorageRow> for ProductValue {
+    fn from(row: StFileStorageRow) -> Self {
+        to_product_value(&row)
+    }
+}
+
 pub(super) fn register_tables(builder: &mut RawModuleDefV9Builder) {
     let ty = builder.add_type::<StFileRow>();
     builder
@@ -242,6 +301,15 @@ pub(super) fn register_tables(builder: &mut RawModuleDefV9Builder) {
         .with_unique_constraint(StFileDeletedFields::FileId)
         .with_index_no_accessor_name(btree(StFileDeletedFields::FileId))
         .with_index_no_accessor_name(btree(StFileDeletedFields::ContentHash));
+
+    let ty = builder.add_type::<StFileStorageRow>();
+    builder
+        .build_table(
+            ST_FILE_STORAGE_NAME,
+            *ty.as_ref().expect("system row must be a product"),
+        )
+        .with_type(TableType::System)
+        .with_access(v9::TableAccess::Private);
 }
 
 pub(crate) fn st_file_schema() -> TableSchema {
@@ -260,11 +328,15 @@ pub(crate) fn st_file_deleted_schema() -> TableSchema {
     st_schema(ST_FILE_DELETED_NAME, ST_FILE_DELETED_ID)
 }
 
+pub(crate) fn st_file_storage_schema() -> TableSchema {
+    st_schema(ST_FILE_STORAGE_NAME, ST_FILE_STORAGE_ID)
+}
+
 /// The file tables are reachable from module code only through the file syscalls.
 pub(super) fn is_file_table(table: TableId) -> bool {
     matches!(
         table,
-        ST_FILE_ID | ST_FILE_STAGED_ID | ST_UPLOAD_ID | ST_FILE_DELETED_ID
+        ST_FILE_ID | ST_FILE_STAGED_ID | ST_UPLOAD_ID | ST_FILE_DELETED_ID | ST_FILE_STORAGE_ID
     )
 }
 

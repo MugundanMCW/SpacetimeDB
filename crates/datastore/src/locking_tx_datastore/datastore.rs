@@ -1215,9 +1215,9 @@ pub(crate) mod tests {
     };
     use crate::system_tables::{
         ST_ENV_ID, ST_ENV_NAME, ST_FILE_DELETED_ID, ST_FILE_DELETED_NAME, ST_FILE_ID, ST_FILE_NAME, ST_FILE_STAGED_ID,
-        ST_FILE_STAGED_NAME, ST_INBOUND_MSG_ID, ST_INBOUND_MSG_NAME, ST_INBOUND_STREAM_ID, ST_INBOUND_STREAM_NAME,
-        ST_OUTBOUND_MSG_ID, ST_OUTBOUND_MSG_NAME, ST_OUTBOUND_STREAM_ID, ST_OUTBOUND_STREAM_NAME, ST_OUTBOX_ID,
-        ST_OUTBOX_NAME, ST_UPLOAD_ID, ST_UPLOAD_NAME,
+        ST_FILE_STAGED_NAME, ST_FILE_STORAGE_ID, ST_FILE_STORAGE_NAME, ST_INBOUND_MSG_ID, ST_INBOUND_MSG_NAME,
+        ST_INBOUND_STREAM_ID, ST_INBOUND_STREAM_NAME, ST_OUTBOUND_MSG_ID, ST_OUTBOUND_MSG_NAME, ST_OUTBOUND_STREAM_ID,
+        ST_OUTBOUND_STREAM_NAME, ST_OUTBOX_ID, ST_OUTBOX_NAME, ST_UPLOAD_ID, ST_UPLOAD_NAME,
     };
     use crate::traits::{IsolationLevel, MutTx};
     use crate::Result;
@@ -1698,6 +1698,7 @@ pub(crate) mod tests {
             TableRow { id: ST_FILE_STAGED_ID.into(), name: ST_FILE_STAGED_NAME, ty: StTableType::System, access: StAccess::Private, primary_key: Some(ColId(0)) },
             TableRow { id: ST_UPLOAD_ID.into(), name: ST_UPLOAD_NAME, ty: StTableType::System, access: StAccess::Private, primary_key: None },
             TableRow { id: ST_FILE_DELETED_ID.into(), name: ST_FILE_DELETED_NAME, ty: StTableType::System, access: StAccess::Private, primary_key: Some(ColId(0)) },
+            TableRow { id: ST_FILE_STORAGE_ID.into(), name: ST_FILE_STORAGE_NAME, ty: StTableType::System, access: StAccess::Private, primary_key: None },
         ]));
         #[rustfmt::skip]
         assert_eq!(query.scan_st_columns()?, map_array([
@@ -1849,6 +1850,9 @@ pub(crate) mod tests {
             ColRow { table: ST_FILE_DELETED_ID.into(), pos: 4, name: "created_at", ty: AlgebraicType::I64 },
             ColRow { table: ST_FILE_DELETED_ID.into(), pos: 5, name: "content_type", ty: AlgebraicType::option(AlgebraicType::String) },
             ColRow { table: ST_FILE_DELETED_ID.into(), pos: 6, name: "deleted_at_offset", ty: AlgebraicType::U64 },
+
+            ColRow { table: ST_FILE_STORAGE_ID.into(), pos: 0, name: "num_files", ty: AlgebraicType::U64 },
+            ColRow { table: ST_FILE_STORAGE_ID.into(), pos: 1, name: "bytes_used_by_files", ty: AlgebraicType::U64 },
         ]));
         #[rustfmt::skip]
         assert_eq!(query.scan_st_indexes()?, map_array([

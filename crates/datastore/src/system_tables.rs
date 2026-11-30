@@ -194,7 +194,8 @@ pub fn is_built_in_meta_row(table_id: TableId, row: &ProductValue) -> Result<boo
         | ST_FILE_ID
         | ST_FILE_STAGED_ID
         | ST_UPLOAD_ID
-        | ST_FILE_DELETED_ID => false,
+        | ST_FILE_DELETED_ID
+        | ST_FILE_STORAGE_ID => false,
         ST_OUTBOX_ID => {
             let row: StOutboxRow = to_typed_row(row)?;
             table_id_is_reserved(row.table_id)
@@ -225,7 +226,7 @@ pub enum SystemTable {
     st_table_cache_policy = ST_TABLE_CACHE_POLICY_ID.0 as _,
 }
 
-pub fn system_tables() -> [TableSchema; 31] {
+pub fn system_tables() -> [TableSchema; 32] {
     [
         // The order should match the `id` of the system table, that start with [ST_TABLE_IDX].
         st_table_schema(),
@@ -259,6 +260,7 @@ pub fn system_tables() -> [TableSchema; 31] {
         st_file_staged_schema(),
         st_upload_schema(),
         st_file_deleted_schema(),
+        st_file_storage_schema(),
     ]
 }
 
@@ -383,6 +385,7 @@ pub(crate) const ST_FILE_IDX: usize = 27;
 pub(crate) const ST_FILE_STAGED_IDX: usize = 28;
 pub(crate) const ST_UPLOAD_IDX: usize = 29;
 pub(crate) const ST_FILE_DELETED_IDX: usize = 30;
+pub(crate) const ST_FILE_STORAGE_IDX: usize = 31;
 
 macro_rules! st_fields_enum {
     ($(#[$attr:meta])* enum $ty_name:ident { $($name:expr, $var:ident = $discr:expr,)* }) => {
@@ -825,6 +828,7 @@ fn system_module_def() -> ModuleDef {
     validate_system_table::<StFileStagedFields>(&result, ST_FILE_STAGED_NAME);
     validate_system_table::<StUploadFields>(&result, ST_UPLOAD_NAME);
     validate_system_table::<StFileDeletedFields>(&result, ST_FILE_DELETED_NAME);
+    validate_system_table::<StFileStorageFields>(&result, ST_FILE_STORAGE_NAME);
 
     result
 }
@@ -1141,6 +1145,7 @@ pub(crate) fn system_table_schema(table_id: TableId) -> Option<TableSchema> {
         ST_FILE_STAGED_ID => Some(st_file_staged_schema()),
         ST_UPLOAD_ID => Some(st_upload_schema()),
         ST_FILE_DELETED_ID => Some(st_file_deleted_schema()),
+        ST_FILE_STORAGE_ID => Some(st_file_storage_schema()),
         _ => None,
     }
 }

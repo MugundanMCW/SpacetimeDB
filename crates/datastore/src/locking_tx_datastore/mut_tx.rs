@@ -3675,6 +3675,49 @@ impl MutTxId {
         self.committed_state_write_lock.next_tx_offset
     }
 
+    /// The `st_file_storage` totals as of this transaction: zeros if there's no row yet.
+    pub fn file_storage(&self) -> Result<crate::system_tables::StFileStorageRow> {
+        Ok(self.file_storage_row()?.map(|(_, row)| row).unwrap_or_default())
+    }
+
+    /// Replaces the `st_file_storage` totals with `update` applied to them.
+    ///
+    /// Every change to `st_file` must come with one of these in the same transaction.
+    pub fn update_file_storage(
+        &mut self,
+        update: impl FnOnce(crate::system_tables::StFileStorageRow) -> crate::system_tables::StFileStorageRow,
+    ) -> Result<()> {
+        use crate::system_tables::ST_FILE_STORAGE_ID;
+
+        let (pointer, current) = match self.file_storage_row()? {
+            Some((pointer, row)) => (Some(pointer), row),
+            None => (None, Default::default()),
+        };
+        let updated = update(current);
+        if updated == current {
+            return Ok(());
+        }
+        if let Some(pointer) = pointer {
+            let deleted = self.delete(ST_FILE_STORAGE_ID, pointer)?;
+            assert!(deleted, "the `st_file_storage` row just read must exist");
+        }
+        self.insert_via_serialize_bsatn(ST_FILE_STORAGE_ID, &updated)?;
+        Ok(())
+    }
+
+    fn file_storage_row(&self) -> Result<Option<(RowPointer, crate::system_tables::StFileStorageRow)>> {
+        use crate::system_tables::{StFileStorageRow, ST_FILE_STORAGE_ID};
+
+        let mut rows = self.iter(ST_FILE_STORAGE_ID)?;
+        let Some(row) = rows.next().transpose()? else {
+            return Ok(None);
+        };
+        let pointer = row.pointer();
+        let totals = StFileStorageRow::try_from(row)?;
+        assert!(rows.next().is_none(), "`st_file_storage` holds a single row");
+        Ok(Some((pointer, totals)))
+    }
+
     pub fn insert_via_serialize_bsatn<'a, T: Serialize>(
         &'a mut self,
         table_id: TableId,

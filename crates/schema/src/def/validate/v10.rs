@@ -1247,7 +1247,7 @@ pub(crate) fn check_file_lifecycle_signatures(
         check(Lifecycle::AllowFileUpload, "UploadRequest", |b| {
             UploadRequest::make_type(b)
         }),
-        check(Lifecycle::AllowFileDelete, "FileId", |b| FileId::make_type(b)),
+        check(Lifecycle::AllowFileDelete, "FileId", FileId::make_type),
     )
         .combine_errors()?;
     Ok(())
