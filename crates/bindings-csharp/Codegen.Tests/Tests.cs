@@ -1736,6 +1736,111 @@ public static class GeneratorSnapshotTests
         AssertGeneratedCodeDoesNotUseInternalBound(compilationAfterGen);
     }
 
+    // Invalid local outbox declarations. They compile against the diag fixture, which declares
+    // the receiver bindings and lifecycle reducer they refer to, but stay out of its source so
+    // they don't add tables to its module-wide snapshots.
+    [Fact]
+    public static async Task LocalOutboxDiagnostics()
+    {
+        const string source = """
+            using SpacetimeDB;
+
+            public static partial class LocalOutboxDiag
+            {
+                [SpacetimeDB.Reducer]
+                public static void Receive(ReducerContext ctx, string name, int count) { }
+
+                public static void NotAReducer(ReducerContext ctx, string name) { }
+            }
+
+            // No such reducer; a method without [Reducer]; a lifecycle reducer; receiver bindings
+            // with OutboxReducer; OutboxReducer without Outbox.
+            [SpacetimeDB.Table(
+                Accessor = "LocalOutboxMissingReducer",
+                Outbox = typeof(LocalOutboxDiag),
+                OutboxReducer = "Missing"
+            )]
+            [SpacetimeDB.Table(
+                Accessor = "LocalOutboxNotAReducer",
+                Outbox = typeof(LocalOutboxDiag),
+                OutboxReducer = nameof(LocalOutboxDiag.NotAReducer)
+            )]
+            [SpacetimeDB.Table(
+                Accessor = "LocalOutboxLifecycle",
+                Outbox = typeof(OnResultIssues),
+                OutboxReducer = nameof(OnResultIssues.LifecycleResult)
+            )]
+            [SpacetimeDB.Table(
+                Accessor = "LocalOutboxWithBindings",
+                Outbox = typeof(OutboxDiag.Reducers.Remote),
+                OutboxReducer = "Remote"
+            )]
+            [SpacetimeDB.Table(Accessor = "LocalOutboxWithoutOutbox", OutboxReducer = "Receive")]
+            public partial struct TestLocalOutboxBadReducer
+            {
+                [SpacetimeDB.PrimaryKey]
+                [SpacetimeDB.AutoInc]
+                public ulong MsgId;
+
+                [SpacetimeDB.Target]
+                public Identity Target;
+
+                public string Name;
+                public int Count;
+            }
+
+            [SpacetimeDB.Table(
+                Accessor = "LocalOutboxColumnIssues",
+                Outbox = typeof(LocalOutboxDiag),
+                OutboxReducer = nameof(LocalOutboxDiag.Receive)
+            )]
+            public partial struct TestLocalOutboxColumnIssues
+            {
+                [SpacetimeDB.PrimaryKey]
+                [SpacetimeDB.AutoInc]
+                public ulong MsgId;
+
+                // A local outbox's target is a SpacetimeDB.Identity.
+                [SpacetimeDB.Target]
+                public OutboxDiag.Identity Target;
+
+                // `count` is an int, and there's no column for `name`.
+                public uint Count;
+            }
+            """;
+        string[] expected =
+        [
+            "LocalOutboxMissingReducer: LocalOutboxDiag has no [Reducer] method named Missing. Set Outbox to the class declaring the reducer, and OutboxReducer to nameof(that reducer).",
+            "LocalOutboxNotAReducer: LocalOutboxDiag has no [Reducer] method named NotAReducer. Set Outbox to the class declaring the reducer, and OutboxReducer to nameof(that reducer).",
+            "LocalOutboxLifecycle: LifecycleResult is a lifecycle reducer, so an outbox can't call it.",
+            "LocalOutboxWithBindings: Outbox type OutboxDiag.Reducers.Remote is a reducer from receiver bindings, so it can't take OutboxReducer. Remove OutboxReducer, or set Outbox to the class declaring Remote.",
+            "LocalOutboxWithoutOutbox sets OutboxReducer without Outbox. Set Outbox to the class declaring Receive.",
+            "LocalOutboxColumnIssues.Target is the [Target] column, so it must have type SpacetimeDB.Identity, not OutboxDiag.Identity.",
+            "LocalOutboxColumnIssues has no column for parameter `name` of Receive. Add a column named like it, or mark one with [Param(\"name\")].",
+            "LocalOutboxColumnIssues.Count has type uint, but parameter `count` of Receive has type int.",
+        ];
+
+        var fixture = await Fixture.Compile("diag");
+        var tree = CSharpSyntaxTree.ParseText(source, fixture.ParseOptions, "LocalOutboxDiag.cs");
+        var result = CSharpGeneratorDriver
+            .Create(
+                [new SpacetimeDB.Codegen.Module().AsSourceGenerator()],
+                parseOptions: fixture.ParseOptions
+            )
+            .RunGenerators(fixture.SampleCompilation.AddSyntaxTrees(tree))
+            .GetRunResult();
+        var diagnostics = result
+            .Results.SelectMany(r => r.Diagnostics)
+            .Where(d => d.Location.SourceTree?.FilePath == tree.FilePath)
+            .ToList();
+
+        Assert.All(diagnostics, d => Assert.Equal("STDB0047", d.Id));
+        Assert.Equal(
+            expected.Order(StringComparer.Ordinal),
+            diagnostics.Select(d => d.GetMessage()).Order(StringComparer.Ordinal)
+        );
+    }
+
     // The generator matches outbox columns to receiver parameters with the runtime's
     // snake_case conversion. Expected values come from Rust's `convert_case` 0.6, which names
     // those parameters; one case per word-boundary rule, plus the Unicode cases that need the
