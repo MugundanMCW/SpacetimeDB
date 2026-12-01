@@ -367,12 +367,12 @@ mod native {
             })
         }
 
-        /// Returns the file's bytes, or the `range` of them, including after the file is deleted.
+        /// Returns the file's bytes, or the `range` of them.
         ///
         /// A range that extends past the end of the file is cut short there, so one that starts at or
         /// past the end returns no bytes.
         ///
-        /// `None` if the reference is unknown or its secret is wrong, or the bytes have been reclaimed.
+        /// `None` if the reference is unknown, its secret is wrong, or the file has been deleted.
         pub async fn download(
             &self,
             file_ref: FileRef,
