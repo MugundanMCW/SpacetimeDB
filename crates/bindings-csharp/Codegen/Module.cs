@@ -172,23 +172,23 @@ record OutboxInfo(
         var onResult = onResultReducer is null
             ? "null"
             : SymbolDisplay.FormatLiteral(onResultReducer, true);
-        if (SignatureHash is null)
+        var args =
+            $"{SymbolDisplay.FormatLiteral(tableName, true)}, {SymbolDisplay.FormatLiteral(RemoteReducer, true)}, {TargetColumn}, [{string.Join(", ", ArgColumns)}], {onResult}";
+        if (SignatureHash is not { } signatureHash)
         {
-            return $"builder.RegisterLocalOutbox(new global::SpacetimeDB.Internal.RawLocalOutboxDefV10({SymbolDisplay.FormatLiteral(tableName, true)}, {SymbolDisplay.FormatLiteral(RemoteReducer, true)}, {TargetColumn}, [{string.Join(", ", ArgColumns)}], {onResult}));";
+            return $"builder.RegisterLocalOutbox(new global::SpacetimeDB.Internal.RawLocalOutboxDefV10({args}));";
         }
         // The hash is a `Hash`: a U256 read from its 32 bytes (64 hex digits) in little-endian
         // order. Word(n) is the ulong made of bytes n..n+7, most significant byte first.
         string Word(int offset) =>
             "0x"
             + string.Concat(
-                Enumerable
-                    .Range(0, 8)
-                    .Select(i => SignatureHash!.Substring((offset + 7 - i) * 2, 2))
+                Enumerable.Range(0, 8).Select(i => signatureHash.Substring((offset + 7 - i) * 2, 2))
             )
             + "UL";
         var hash =
             $"new global::SpacetimeDB.U256(new global::SpacetimeDB.U128({Word(24)}, {Word(16)}), new global::SpacetimeDB.U128({Word(8)}, {Word(0)}))";
-        return $"builder.RegisterOutbox(new global::SpacetimeDB.Internal.RawOutboxDefV10({SymbolDisplay.FormatLiteral(tableName, true)}, {SymbolDisplay.FormatLiteral(RemoteReducer, true)}, {TargetColumn}, [{string.Join(", ", ArgColumns)}], {onResult}, {hash}));";
+        return $"builder.RegisterOutbox(new global::SpacetimeDB.Internal.RawOutboxDefV10({args}, {hash}));";
     }
 }
 
@@ -537,9 +537,12 @@ record TableAccessor
             }
             var reducers = type.GetMembers(localReducer)
                 .OfType<IMethodSymbol>()
-                .Where(m =>
+                .SelectMany(m =>
                     m.GetAttributes()
-                        .Any(a => a.AttributeClass?.ToString() == typeof(ReducerAttribute).FullName)
+                        .Where(a =>
+                            a.AttributeClass?.ToString() == typeof(ReducerAttribute).FullName
+                        )
+                        .Select(a => (Method: m, a.ParseAs<ReducerAttribute>().Kind))
                 )
                 .ToArray();
             if (reducers.Length != 1)
@@ -549,12 +552,7 @@ record TableAccessor
                 );
                 return null;
             }
-            var method = reducers[0];
-            var kind = method
-                .GetAttributes()
-                .First(a => a.AttributeClass?.ToString() == typeof(ReducerAttribute).FullName)
-                .ParseAs<ReducerAttribute>()
-                .Kind;
+            var (method, kind) = reducers[0];
             if (kind != ReducerKind.UserDefined)
             {
                 error(
