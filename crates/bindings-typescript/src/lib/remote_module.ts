@@ -2,9 +2,9 @@ import type { RemoteOutboxMetadata } from './table_schema.ts';
 import { table } from './table.ts';
 import {
   IdentityBuilder,
+  RowBuilder,
   t,
   type ElementsObj,
-  type RowBuilder,
   type RowObj,
 } from './type_builders.ts';
 import { deepEqual } from './util.ts';
@@ -117,11 +117,11 @@ export function checkOutboxShape(
 
 /** Map receiver parameters to outbox columns by name, in parameter order. */
 export function outboxArgColumns(
-  params: ElementsObj,
+  params: RowBuilder<RowObj>,
   row: RowBuilder<RowObj>
 ): number[] {
   const columns = Object.entries(row.row);
-  return Object.entries(params).map(([name, type]) => {
+  return Object.entries(params.row).map(([name, param]) => {
     const matches = columns.flatMap(([key, col], i) =>
       (col.columnMetadata.paramName ?? key) === name ? [i] : []
     );
@@ -133,7 +133,7 @@ export function outboxArgColumns(
     if (
       !deepEqual(
         columns[index][1].typeBuilder.algebraicType,
-        type.algebraicType
+        param.typeBuilder.algebraicType
       )
     ) {
       throw new TypeError(`Outbox column for '${name}' has the wrong type`);
@@ -150,7 +150,7 @@ export function makeOutbox(
   scheduledOrEvent: boolean
 ): RemoteOutboxMetadata {
   const targetColumn = checkOutboxShape(row, primaryKey, scheduledOrEvent);
-  const argColumns = outboxArgColumns(receiver.params, row);
+  const argColumns = outboxArgColumns(new RowBuilder(receiver.params), row);
   const module = receiverModules.get(receiver);
   const target = row.row[Object.keys(row.row)[targetColumn]].typeBuilder;
   if (module === undefined || identityModules.get(target) !== module) {

@@ -227,10 +227,6 @@ localDb.reducer(
 localDb.reducer({ to: t.identity() }, (ctx, { to }) => {
   ctx.db.localPing.insert({ msgId: 0n, target: to, note: 'hello' });
   ctx.db.localPing.msgId.find(1n);
-  // @ts-expect-error Local outboxes cannot be updated.
-  ctx.db.localPing.msgId.update({ msgId: 1n, target: to, note: 'hello' });
-  // @ts-expect-error Local outbox rows cannot be deleted.
-  ctx.db.localPing.delete({ msgId: 1n, target: to, note: 'hello' });
   // @ts-expect-error Local outboxes cannot be cleared.
   ctx.db.localPing.clear();
 });

@@ -25,11 +25,7 @@ import {
   type TablesToSchema,
   type UntypedSchemaDef,
 } from '../lib/schema.ts';
-import {
-  isLocalOutbox,
-  type LocalOutboxMetadata,
-  type UntypedTableSchema,
-} from '../lib/table_schema.ts';
+import { isLocalOutbox, type UntypedTableSchema } from '../lib/table_schema.ts';
 import { outboxArgColumns } from '../lib/remote_module.ts';
 import {
   TypeBuilder,
@@ -130,7 +126,7 @@ export class SchemaInner<
     functionName: string;
   }[] = [];
   /** Local outbox tables in this schema, by source name. */
-  localOutboxTables: Map<string, UntypedTableSchema> = new Map();
+  localOutboxTables: Set<string> = new Set();
   /** Reducers declared with `receiverFor`, resolved after registration. */
   pendingLocalOutboxes: {
     table: UntypedTableSchema;
@@ -237,7 +233,8 @@ export class SchemaInner<
    * The host resolves the reducer's canonical name and signature.
    */
   resolveLocalOutboxes() {
-    const received = new Set<string>();
+    const hasReceiver = (tableName: string) =>
+      this.moduleDef.localOutboxes.some(o => o.tableName === tableName);
     for (const { table, functionName, params } of this.pendingLocalOutboxes) {
       const names = this.tableSourceNames.get(table);
       if (names?.length !== 1) {
@@ -246,31 +243,26 @@ export class SchemaInner<
         );
       }
       const tableName = names[0];
-      if (!this.localOutboxTables.has(tableName)) {
+      if (!table.outbox || !isLocalOutbox(table.outbox)) {
         throw new TypeError(
           `receiverFor requires a table declared with outbox: 'local', but ${tableName} is not one`
         );
       }
-      if (received.has(tableName)) {
+      if (hasReceiver(tableName)) {
         throw new TypeError(
           `Local outbox ${tableName} has more than one receiverFor reducer`
         );
       }
-      received.add(tableName);
-      const outbox = table.outbox as LocalOutboxMetadata;
-      const columns = Object.fromEntries(
-        Object.entries(params.row).map(([name, col]) => [name, col.typeBuilder])
-      );
       this.moduleDef.localOutboxes.push({
         tableName,
         reducerSourceName: functionName,
-        targetColumn: outbox.targetColumn,
-        argColumns: outboxArgColumns(columns, table.rowType),
+        targetColumn: table.outbox.targetColumn,
+        argColumns: outboxArgColumns(params, table.rowType),
         onResultReducer: undefined,
       });
     }
-    for (const tableName of this.localOutboxTables.keys()) {
-      if (!received.has(tableName)) {
+    for (const tableName of this.localOutboxTables) {
+      if (!hasReceiver(tableName)) {
         throw new TypeError(
           `Local outbox ${tableName} needs a reducer declared with receiverFor: ${tableName}`
         );
@@ -1075,7 +1067,7 @@ export function schema<
       }
       ctx.moduleDef.tables.push(tableDef);
       if (table.outbox && isLocalOutbox(table.outbox)) {
-        ctx.localOutboxTables.set(tableDef.sourceName, table);
+        ctx.localOutboxTables.add(tableDef.sourceName);
       } else if (table.outbox) {
         ctx.moduleDef.outboxes.push({
           ...table.outbox,
