@@ -62,6 +62,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include "spacetimedb/idc.h"
 #include "spacetimedb/database.h"
 #include "spacetimedb/readonly_field_accessors.h"
@@ -130,23 +131,16 @@ constexpr bool outbox_has_param(std::string_view name) {
     }
 }
 
-/// Index of the receiver parameter named `name`.
-template<typename Receiver>
-constexpr std::size_t outbox_param_index(std::string_view name) {
-    if constexpr (is_local_outbox_receiver_v<Receiver>) {
-        return 0;
-    } else {
-        return remote_param_index<Receiver>(name);
-    }
-}
-
-/// Whether `Column` is the type of the receiver parameter at `Index`.
-template<typename Receiver, typename Column, std::size_t Index>
-constexpr bool outbox_param_type_matches() {
+/// Whether `Column` is the type of the receiver parameter named `name`, if any.
+template<typename Receiver, typename Column>
+constexpr bool outbox_param_type_matches(std::string_view name) {
     if constexpr (is_local_outbox_receiver_v<Receiver>) {
         return true;
     } else {
-        return std::is_same_v<Column, typename outbox_param_type<Receiver, Index>::type>;
+        return []<std::size_t... Is>(std::string_view n, std::index_sequence<Is...>) {
+            return ((Receiver::param_names[Is] != n ||
+                     std::is_same_v<Column, std::tuple_element_t<Is, typename Receiver::param_types>>) && ...);
+        }(name, std::make_index_sequence<std::tuple_size_v<typename Receiver::param_types>>{});
     }
 }
 
@@ -222,7 +216,7 @@ struct on_result_signature<Tag, R (*)(Ctx, Row, Res)> {
 
 // The receiver of a local outbox: `reducer`'s source name in this module, and
 // this module's Identity as the target type.
-#define SPACETIMEDB_LOCAL_OUTBOX_TABLE_IMPL(type, table_name, access_enum, reducer, canonical_name) \
+#define SPACETIMEDB_LOCAL_OUTBOX_TABLE_5(type, table_name, access_enum, reducer, canonical_name) \
     struct SPACETIMEDB_PASTE(table_name, _local_receiver) { \
         static constexpr bool __is_local_outbox_receiver = true; \
         static constexpr std::string_view name = #reducer; \
@@ -231,10 +225,7 @@ struct on_result_signature<Tag, R (*)(Ctx, Row, Res)> {
     SPACETIMEDB_OUTBOX_TABLE_DECLARE(type, table_name, access_enum, SPACETIMEDB_PASTE(table_name, _local_receiver), canonical_name)
 
 #define SPACETIMEDB_LOCAL_OUTBOX_TABLE_4(type, table_name, access_enum, reducer) \
-    SPACETIMEDB_LOCAL_OUTBOX_TABLE_IMPL(type, table_name, access_enum, reducer, nullptr)
-
-#define SPACETIMEDB_LOCAL_OUTBOX_TABLE_5(type, table_name, access_enum, reducer, canonical_name) \
-    SPACETIMEDB_LOCAL_OUTBOX_TABLE_IMPL(type, table_name, access_enum, reducer, canonical_name)
+    SPACETIMEDB_LOCAL_OUTBOX_TABLE_5(type, table_name, access_enum, reducer, nullptr)
 
 /**
  * @brief Declare an outbox table whose rows call `reducer`, a reducer of this module.
@@ -267,18 +258,10 @@ struct on_result_signature<Tag, R (*)(Ctx, Row, Res)> {
 #define FIELD_Target(table_name, field_name) \
     static_assert(::SpacetimeDB::is_outbox_tag_v<SPACETIMEDB_PASTE(table_name, _tag_type)>, \
         "FIELD_Target applies only to outbox tables declared with SPACETIMEDB_OUTBOX_TABLE."); \
-    static_assert(::SpacetimeDB::detail::is_local_outbox_receiver_v< \
-                      ::SpacetimeDB::detail::outbox_receiver_t<SPACETIMEDB_PASTE(table_name, _tag_type)>> || \
-                  std::is_same_v< \
+    static_assert(std::is_same_v< \
             decltype(std::declval<typename std::remove_cv_t<decltype(table_name)>::type>().field_name), \
             typename ::SpacetimeDB::detail::outbox_receiver_t<SPACETIMEDB_PASTE(table_name, _tag_type)>::identity_type>, \
-        "The outbox target column '" #field_name "' must have the receiver bindings' Identity type."); \
-    static_assert(!::SpacetimeDB::detail::is_local_outbox_receiver_v< \
-                      ::SpacetimeDB::detail::outbox_receiver_t<SPACETIMEDB_PASTE(table_name, _tag_type)>> || \
-                  std::is_same_v< \
-            decltype(std::declval<typename std::remove_cv_t<decltype(table_name)>::type>().field_name), \
-            ::SpacetimeDB::Identity>, \
-        "The local outbox target column '" #field_name "' must have type SpacetimeDB::Identity."); \
+        "The outbox target column '" #field_name "' must have the receiver bindings' Identity type (SpacetimeDB::Identity for a local outbox)."); \
     extern "C" __attribute__((export_name("__preinit__21_outbox_target_" #table_name "_" #field_name "_line_" SPACETIMEDB_STRINGIFY(__LINE__)))) \
     void SPACETIMEDB_PASTE(__preinit__21_outbox_target_, SPACETIMEDB_PASTE(table_name, SPACETIMEDB_PASTE(_, SPACETIMEDB_PASTE(field_name, SPACETIMEDB_PASTE(_line_, __LINE__)))))() { \
         SpacetimeDB::Internal::getV10Builder().SetOutboxTarget(#table_name, #field_name); \
@@ -299,9 +282,7 @@ struct on_result_signature<Tag, R (*)(Ctx, Row, Res)> {
         "FIELD_Param(" #table_name ", " #field_name ", " #param_name "): the receiver reducer has no parameter named '" #param_name "'."); \
     static_assert(::SpacetimeDB::detail::outbox_param_type_matches< \
             ::SpacetimeDB::detail::outbox_receiver_t<SPACETIMEDB_PASTE(table_name, _tag_type)>, \
-            decltype(std::declval<typename std::remove_cv_t<decltype(table_name)>::type>().field_name), \
-            ::SpacetimeDB::detail::outbox_param_index< \
-                ::SpacetimeDB::detail::outbox_receiver_t<SPACETIMEDB_PASTE(table_name, _tag_type)>>(#param_name)>(), \
+            decltype(std::declval<typename std::remove_cv_t<decltype(table_name)>::type>().field_name)>(#param_name), \
         "FIELD_Param(" #table_name ", " #field_name ", " #param_name "): the column's type doesn't match the receiver parameter's type."); \
     extern "C" __attribute__((export_name("__preinit__21_outbox_param_" #table_name "_" #field_name "_line_" SPACETIMEDB_STRINGIFY(__LINE__)))) \
     void SPACETIMEDB_PASTE(__preinit__21_outbox_param_, SPACETIMEDB_PASTE(table_name, SPACETIMEDB_PASTE(_, SPACETIMEDB_PASTE(field_name, SPACETIMEDB_PASTE(_line_, __LINE__)))))() { \

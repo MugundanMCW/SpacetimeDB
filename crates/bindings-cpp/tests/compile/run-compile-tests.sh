@@ -201,7 +201,7 @@ else
     CASE_SOURCE["error_outbox_update_by_key"]="$SCRIPT_DIR/cases/idc/error_outbox_update_by_key.cpp"
 
     CASE_EXPECTATION["error_outbox_target_wrong_type"]="failure"
-    CASE_MARKER["error_outbox_target_wrong_type"]="The outbox target column 'target' must have the receiver bindings' Identity type."
+    CASE_MARKER["error_outbox_target_wrong_type"]="The outbox target column 'target' must have the receiver bindings' Identity type (SpacetimeDB::Identity for a local outbox)."
     CASE_SOURCE["error_outbox_target_wrong_type"]="$SCRIPT_DIR/cases/idc/error_outbox_target_wrong_type.cpp"
 
     CASE_EXPECTATION["error_outbox_target_on_regular_table"]="failure"
@@ -250,7 +250,7 @@ else
     CASE_SOURCE["ok_local_outbox"]="$SCRIPT_DIR/cases/idc/ok_local_outbox.cpp"
 
     CASE_EXPECTATION["error_local_outbox_target_wrong_type"]="failure"
-    CASE_MARKER["error_local_outbox_target_wrong_type"]="The local outbox target column 'target' must have type SpacetimeDB::Identity."
+    CASE_MARKER["error_local_outbox_target_wrong_type"]="The outbox target column 'target' must have the receiver bindings' Identity type (SpacetimeDB::Identity for a local outbox)."
     CASE_SOURCE["error_local_outbox_target_wrong_type"]="$SCRIPT_DIR/cases/idc/error_local_outbox_target_wrong_type.cpp"
 
     CASE_EXPECTATION["error_local_outbox_update"]="failure"
