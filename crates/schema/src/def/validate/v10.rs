@@ -222,6 +222,8 @@ pub fn validate(def: RawModuleDefV10) -> Result<ModuleDef> {
         .unwrap_or_else(|| Ok(Vec::new()));
 
     let raw_outboxes = def.outboxes().cloned().unwrap_or_default();
+    let local_outboxes = def.local_outboxes().cloned().unwrap_or_default();
+    let local_outbox_tables = local_outboxes.iter().map(|outbox| outbox.table_name.clone()).collect();
 
     // Validate lifecycle reducers - they reference reducers by name
     let lifecycle_validations = reducers
@@ -292,7 +294,7 @@ pub fn validate(def: RawModuleDefV10) -> Result<ModuleDef> {
                 schedules,
                 lifecycles,
                 http_handlers_and_routes,
-                raw_outboxes,
+                mut raw_outboxes,
             )| {
                 let (mut reducers, mut procedures, mut views) =
                     check_function_names_are_unique(reducers, procedures, views)?;
@@ -302,6 +304,30 @@ pub fn validate(def: RawModuleDefV10) -> Result<ModuleDef> {
                 // Attach schedules to their respective tables
                 attach_schedules_to_tables(&mut tables, schedules)?;
 
+                // Local references use the same canonical reducer and typespace as
+                // delivery. Modules do not need to repeat validation or emit a hash.
+                for local in local_outboxes {
+                    let (name, reducer) = reducers
+                        .iter()
+                        .find(|(_, reducer)| reducer.accessor_name.as_ref() == local.reducer_source_name.as_ref())
+                        .ok_or_else(|| ValidationError::MissingLocalOutboxReducer {
+                            table_name: local.table_name.clone(),
+                            reducer_name: local.reducer_source_name.clone(),
+                        })?;
+                    raw_outboxes.push(RawOutboxDefV10 {
+                        table_name: local.table_name,
+                        remote_reducer: name.clone().into(),
+                        target_column: local.target_column,
+                        arg_columns: local.arg_columns,
+                        on_result_reducer: local.on_result_reducer,
+                        signature_hash: reducer_signature_hash(
+                            &reducer.params(),
+                            &reducer.ok_return_type,
+                            &reducer.err_return_type,
+                            validator.core.typespace,
+                        ),
+                    });
+                }
                 attach_outboxes_to_tables(&mut tables, &mut reducers, raw_outboxes, &mut validator.core)?;
                 attach_cache_policies_to_tables(&mut tables, def.table_cache_policies())?;
 
@@ -378,6 +404,7 @@ pub fn validate(def: RawModuleDefV10) -> Result<ModuleDef> {
         .collect_all_errors()?;
 
     let mut module_def = ModuleDef {
+        local_outbox_tables,
         // Set by `apply_namespace` below.
         path: NamespacePath::root(),
         accessor_path: NamespacePath::root(),

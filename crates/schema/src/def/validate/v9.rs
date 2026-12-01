@@ -154,6 +154,7 @@ pub fn validate(def: RawModuleDefV9) -> Result<ModuleDef> {
     let typespace_for_generate = typespace_for_generate.finish();
 
     let mut module_def = ModuleDef {
+        local_outbox_tables: Default::default(),
         // V9 has no submodules, so every def is at the root.
         path: NamespacePath::root(),
         accessor_path: NamespacePath::root(),
