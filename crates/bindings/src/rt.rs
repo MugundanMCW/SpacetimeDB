@@ -6,7 +6,7 @@ use crate::{sys, AnonymousViewContext, IterBuf, ReducerContext, ReducerResult, S
 use spacetimedb_lib::bsatn::EncodeError;
 use spacetimedb_lib::db::raw_def::v10::{
     CaseConversionPolicy, ExplicitNames as RawExplicitNames, RawEnvVarTypeV10, RawEnvironmentDeclarationV10,
-    RawModuleDefV10, RawModuleDefV10Builder,
+    RawModuleDefV10Builder,
 };
 pub use spacetimedb_lib::db::raw_def::v9::Lifecycle as LifecycleReducer;
 use spacetimedb_lib::db::raw_def::v9::{RawIndexAlgorithm, TableType, ViewResultHeader};
@@ -1219,16 +1219,6 @@ pub struct ModuleBuilder {
 // Not actually a mutex; because WASM is single-threaded this basically just turns into a refcell.
 static DESCRIBERS: Mutex<Vec<Box<dyn DescriberFn>>> = Mutex::new(Vec::new());
 
-impl ModuleBuilder {
-    fn finish_definition(&mut self) -> RawModuleDefV10 {
-        for (outbox_table, reducer) in self.on_result_reducers.drain(..) {
-            self.inner.set_outbox_on_result(outbox_table, reducer);
-        }
-
-        std::mem::take(&mut self.inner).finish()
-    }
-}
-
 /// A reducer function takes in `(ReducerContext, Args)`
 /// and returns a result with a possible error message.
 pub type ReducerFn = fn(&ReducerContext, &[u8]) -> ReducerResult;
@@ -1253,13 +1243,18 @@ static ANONYMOUS_VIEWS: OnceLock<Vec<AnonymousFn>> = OnceLock::new();
 #[cfg(feature = "test-utils")]
 #[doc(hidden)]
 pub fn module_def_for_tests() -> RawModuleDef {
-    RawModuleDef::V10(describe_module().finish_definition())
+    RawModuleDef::V10(describe_module().inner.finish())
 }
 
 fn describe_module() -> ModuleBuilder {
     let mut module = ModuleBuilder::default();
     for describer in &mut *DESCRIBERS.lock().unwrap() {
         describer(&mut module)
+    }
+
+    // Tables and reducers can register in either order, so link callbacks last.
+    for (outbox_table, reducer) in module.on_result_reducers.drain(..) {
+        module.inner.set_outbox_on_result(outbox_table, reducer);
     }
     module
 }
@@ -1281,10 +1276,10 @@ fn describe_module() -> ModuleBuilder {
 /// After initialization, the module cannot alter the schema.
 #[unsafe(no_mangle)]
 extern "C" fn __describe_module__(description: BytesSink) {
-    let mut module = describe_module();
+    let module = describe_module();
 
     // Serialize the module to bsatn.
-    let module_def = module.finish_definition();
+    let module_def = module.inner.finish();
     let module_def = RawModuleDef::V10(module_def);
     let bytes = bsatn::to_vec(&module_def).expect("unable to serialize typespace");
 

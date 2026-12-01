@@ -210,7 +210,8 @@ pub(crate) fn reducer_impl(args: ReducerArgs, original_function: &ItemFn) -> syn
 }
 
 fn generate_local_outbox_typecheck(func_name: &Ident, args: &[&PatType]) -> TokenStream {
-    let macro_name = format_ident!("__spacetimedb_typecheck_outbox_{}", func_name.unraw());
+    let func_name = func_name.unraw().to_string();
+    let macro_name = format_ident!("__spacetimedb_typecheck_outbox_{}", func_name);
     let mut helpers = Vec::new();
     let mut checks = Vec::new();
     for arg in args.iter().skip(1) {
@@ -222,25 +223,20 @@ fn generate_local_outbox_typecheck(func_name: &Ident, args: &[&PatType]) -> Toke
         };
         let param = pattern.ident.unraw();
         let ty = &arg.ty;
-        let lookup = format_ident!("{}_{}", macro_name, param);
-        let reject_duplicate = format_ident!("{}_reject_duplicate", lookup);
+        // Every reducer emits these, so their names must not collide with another reducer's.
+        // The reducer name's length separates `add` + `name` from `add_name` + a parameter,
+        // and the prefix differs from the reducer-level macro's.
+        let lookup = format_ident!("__spacetimedb_outbox_param_{}_{}_{}", func_name.len(), func_name, param);
         helpers.push(quote! {
             #[doc(hidden)]
-            macro_rules! #reject_duplicate {
-                ($module:ident;) => {};
-                ($module:ident; ($index:literal, $field:ident : $column_ty:ty as #param), $($rest:tt)*) => {
+            macro_rules! #lookup {
+                (@reject_duplicate $module:ident;) => {};
+                (@reject_duplicate $module:ident; ($index:literal, $field:ident : $column_ty:ty as #param), $($rest:tt)*) => {
                     compile_error!(concat!("outbox has multiple columns matching reducer parameter `", stringify!(#param), "`"));
                 };
-                ($module:ident; ($index:literal, $field:ident : $column_ty:ty as $other:ident), $($rest:tt)*) => {
-                    $module::#reject_duplicate!($module; $($rest)*);
+                (@reject_duplicate $module:ident; ($index:literal, $field:ident : $column_ty:ty as $other:ident), $($rest:tt)*) => {
+                    $module::#lookup!(@reject_duplicate $module; $($rest)*);
                 };
-            }
-            #[doc(hidden)]
-            #[allow(unused_imports)]
-            pub(crate) use #reject_duplicate;
-
-            #[doc(hidden)]
-            macro_rules! #lookup {
                 ($module:ident;) => {{
                     compile_error!(concat!("outbox has no column matching reducer parameter `", stringify!(#param), "`"));
                     0u16
@@ -249,7 +245,7 @@ fn generate_local_outbox_typecheck(func_name: &Ident, args: &[&PatType]) -> Toke
                     #[allow(unused_imports)]
                     use $module::*;
                     let _ = |x: $column_ty| { let _: #ty = x; };
-                    $module::#reject_duplicate!($module; $($rest)*);
+                    $module::#lookup!(@reject_duplicate $module; $($rest)*);
                     $index
                 }};
                 ($module:ident; ($index:literal, $field:ident : $column_ty:ty as $other:ident), $($rest:tt)*) => {

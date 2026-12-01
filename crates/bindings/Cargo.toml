@@ -45,7 +45,6 @@ spacetimedb-auth = { workspace = true, optional = true }
 spacetimedb-test-datastore = { workspace = true, optional = true }
 
 [dev-dependencies]
-spacetimedb-schema.workspace = true
 insta.workspace = true
 trybuild.workspace = true
 spacetimedb-lib = { path = "../lib", features = ["test"] }
