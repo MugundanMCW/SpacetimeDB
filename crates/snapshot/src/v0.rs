@@ -16,8 +16,8 @@ use spacetimedb_table::{
 };
 
 use crate::{
-    common, remote::ObjectProvider, BlobEntry, ObjectType, ParentRepo, SnapshotError, SnapshotReadKindMetrics,
-    TableEntry, TablePages,
+    common, remote::ObjectProvider, storage::SnapshotObjectReader, BlobEntry, ObjectType, ParentRepo, SnapshotError,
+    SnapshotReadKindMetrics, TableEntry, TablePages,
 };
 
 pub const SNAPSHOT_VERSION: u8 = 0;
@@ -94,7 +94,7 @@ impl Snapshot {
 
 pub struct SnapshotRepo {
     root: SnapshotDirPath,
-    inner: DirTrie,
+    pub(super) inner: DirTrie,
 }
 
 impl SnapshotRepo {
@@ -131,9 +131,7 @@ impl SnapshotRepo {
     }
 
     pub(crate) fn parent(&self) -> Result<Option<ParentRepo>, SnapshotError> {
-        let snapshots_dir = self.root.snapshots();
-        let offset = self.root.tx_offset().map(|offset| offset - 1).unwrap_or(TxOffset::MAX);
-        common::parent_repo(&snapshots_dir, offset)
+        common::parent_repo(&self.root)
     }
 
     pub(super) async fn untyped_object_reader(
@@ -151,5 +149,15 @@ impl ObjectProvider for SnapshotRepo {
 
     fn object_reader(&self, key: ObjectKey) -> impl Future<Output = io::Result<Self::Reader>> + Send {
         self.inner.object_reader(key)
+    }
+}
+
+impl SnapshotObjectReader for SnapshotRepo {
+    fn read_object(&self, key: ObjectKey) -> io::Result<(Vec<u8>, u64)> {
+        self.inner.read_object(key)
+    }
+
+    fn source(&self) -> Option<PathBuf> {
+        self.inner.source()
     }
 }

@@ -23,8 +23,8 @@ use spacetimedb_table::{
 };
 
 use crate::{
-    common, remote::ObjectProvider, v0, BlobEntry, ObjectType, ParentRepo, SnapshotError, SnapshotReadKindMetrics,
-    TableEntry, TablePages,
+    common, remote::ObjectProvider, storage::SnapshotObjectReader, v0, BlobEntry, ObjectType, ParentRepo,
+    SnapshotError, SnapshotReadKindMetrics, TableEntry, TablePages,
 };
 
 pub const SNAPSHOT_VERSION: u8 = 1;
@@ -109,8 +109,8 @@ impl<'de> Deserialize<'de> for Snapshot {
 
 pub struct SnapshotRepo {
     root: SnapshotDirPath,
-    pages: DirTrie,
-    blobs: DirTrie,
+    pub(super) pages: DirTrie,
+    pub(super) blobs: DirTrie,
 }
 
 impl SnapshotRepo {
@@ -155,9 +155,7 @@ impl SnapshotRepo {
     }
 
     pub(crate) fn parent(&self) -> Result<Option<ParentRepo>, SnapshotError> {
-        let snapshots_dir = self.root.snapshots();
-        let offset = self.root.tx_offset().map(|offset| offset - 1).unwrap_or(TxOffset::MAX);
-        common::parent_repo(&snapshots_dir, offset)
+        common::parent_repo(&self.root)
     }
 
     pub(super) async fn untyped_object_reader(
@@ -213,5 +211,18 @@ impl ObjectProvider for SnapshotRepo {
             ObjectKey::Page(_) => self.pages.object_reader(key),
             ObjectKey::Blob(_) => self.blobs.object_reader(key),
         }
+    }
+}
+
+impl SnapshotObjectReader for SnapshotRepo {
+    fn read_object(&self, key: ObjectKey) -> io::Result<(Vec<u8>, u64)> {
+        match key {
+            ObjectKey::Page(_) => self.pages.read_object(key),
+            ObjectKey::Blob(_) => self.blobs.read_object(key),
+        }
+    }
+
+    fn source(&self) -> Option<PathBuf> {
+        Some(self.root().to_path_buf())
     }
 }

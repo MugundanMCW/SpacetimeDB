@@ -141,7 +141,7 @@ impl TieredDatabaseStorage {
 
     pub fn create_snapshot<'a>(
         &self,
-        storage: &impl SnapshotObjectStorage,
+        storage: &(impl SnapshotObjectStorage + ?Sized),
         tables: impl IntoIterator<Item = &'a mut Table>,
     ) -> Result<Snapshot, SnapshotError> {
         Snapshot::create(

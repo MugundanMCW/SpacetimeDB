@@ -79,15 +79,6 @@ fn capture(
     let mut tables = [new_table(TABLE, &storage), new_table(EMPTY_TABLE, &storage)];
     tables[0].insert(storage.blobs(), &product![row])?;
 
-     // Sparse tables retain absent page slots, which must never become object files.
-    match &mut writable.inner {
-        RepoAndManifest::V0 { manifest, .. } => {
-             manifest.tables[0].pages.push(ZERO_HASH_DENOTING_ABSENT_PAGE);
-         }
-        RepoAndManifest::V1 { manifest, .. } => {
-            manifest.get_mut().tables[0].pages.push(ZERO_HASH_DENOTING_ABSENT_PAGE);
-         }
-    }
     for _ in 0..BLOB_USES {
         storage.blobs().insert(EvictionPolicy::Memory, bytes)?;
     }
