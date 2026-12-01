@@ -129,6 +129,9 @@ $cases = switch ($Suite) {
             (New-CompileCase "error_generated_outbox_update" "cases/idc/error_generated_outbox_update.cpp" "failure" "attempt to use a deleted function")
             (New-CompileCase "ok_shared_outbox_row" "cases/idc/ok_shared_outbox_row.cpp" "success")
             (New-CompileCase "error_shared_outbox_row_update" "cases/idc/error_shared_outbox_row_update.cpp" "failure" "attempt to use a deleted function")
+            (New-CompileCase "ok_local_outbox" "cases/idc/ok_local_outbox.cpp" "success")
+            (New-CompileCase "error_local_outbox_target_wrong_type" "cases/idc/error_local_outbox_target_wrong_type.cpp" "failure" "The local outbox target column 'target' must have type SpacetimeDB::Identity.")
+            (New-CompileCase "error_local_outbox_update" "cases/idc/error_local_outbox_update.cpp" "failure" "attempt to use a deleted function")
         )
     }
 }

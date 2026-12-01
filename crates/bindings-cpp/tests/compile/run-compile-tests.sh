@@ -165,6 +165,9 @@ else
         "error_generated_outbox_update"
         "ok_shared_outbox_row"
         "error_shared_outbox_row_update"
+        "ok_local_outbox"
+        "error_local_outbox_target_wrong_type"
+        "error_local_outbox_update"
     )
 
     CASE_EXPECTATION["ok_receiver_bindings"]="success"
@@ -242,6 +245,17 @@ else
     CASE_EXPECTATION["error_shared_outbox_row_update"]="failure"
     CASE_MARKER["error_shared_outbox_row_update"]="attempt to use a deleted function"
     CASE_SOURCE["error_shared_outbox_row_update"]="$SCRIPT_DIR/cases/idc/error_shared_outbox_row_update.cpp"
+
+    CASE_EXPECTATION["ok_local_outbox"]="success"
+    CASE_SOURCE["ok_local_outbox"]="$SCRIPT_DIR/cases/idc/ok_local_outbox.cpp"
+
+    CASE_EXPECTATION["error_local_outbox_target_wrong_type"]="failure"
+    CASE_MARKER["error_local_outbox_target_wrong_type"]="The local outbox target column 'target' must have type SpacetimeDB::Identity."
+    CASE_SOURCE["error_local_outbox_target_wrong_type"]="$SCRIPT_DIR/cases/idc/error_local_outbox_target_wrong_type.cpp"
+
+    CASE_EXPECTATION["error_local_outbox_update"]="failure"
+    CASE_MARKER["error_local_outbox_update"]="attempt to use a deleted function"
+    CASE_SOURCE["error_local_outbox_update"]="$SCRIPT_DIR/cases/idc/error_local_outbox_update.cpp"
 fi
 
 FAILURES=0
