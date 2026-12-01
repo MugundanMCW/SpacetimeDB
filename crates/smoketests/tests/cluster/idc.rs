@@ -512,64 +512,37 @@ fn check_self_outbox(fixture: &str) {
     let mut test = Smoketest::builder().autopublish(false).build();
     let database = format!("idc-self-{}", random_string());
     prepare_fixture(&mut test, "self_outbox", fixture, true);
-    let module_dir = test
-        .project_dir
-        .path()
-        .join(fixture_module_path("self_outbox", fixture));
-
-    let output = test
-        .spacetime(&[
-            "publish",
-            "--no-config",
-            "--server",
-            &test.server_url,
-            "--module-path",
-            module_dir.to_str().unwrap(),
-            "--yes=all",
-            &database,
-        ])
-        .expect("failed to publish self-outbox module");
-    let identity = parse_identity_from_publish_output(&output).expect("publish output should contain an identity");
-    test.database_identity = Some(identity.clone());
-    let message = serde_json::json!([42, [[0, [7, [0, "self-message"]]], [0, [8, [1, []]]], [1, []]]]);
-    test.call(
-        "enqueuePing",
-        &[&serde_json::to_string(&identity).unwrap(), &message.to_string()],
-    )
-    .expect("failed to enqueue self-referential message");
-
-    let rows = |sql: &str| {
-        let output = test
-            .spacetime(&[
-                "sql",
-                "--no-config",
-                "--server",
-                &test.server_url,
-                "--format",
-                "json",
-                &database,
-                sql,
-            ])
-            .expect("failed to query self-outbox module");
-        let result: serde_json::Value = serde_json::from_str(&output).expect("invalid SQL JSON output");
-        result[0]["rows"].as_array().unwrap().clone()
+    // One database is both sender and receiver, so only `publish` and `rows` are used.
+    let mut idc = IdcTest {
+        test,
+        receiver: String::new(),
+        auth_receiver: String::new(),
+        sender: String::new(),
     };
+    let identity = idc.publish(&fixture_module_path("self_outbox", fixture), &database);
+    idc.test.database_identity = Some(identity.clone());
+    let message = serde_json::json!([42, [[0, [7, [0, "self-message"]]], [0, [8, [1, []]]], [1, []]]]);
+    idc.test
+        .call(
+            "enqueuePing",
+            &[&serde_json::to_string(&identity).unwrap(), &message.to_string()],
+        )
+        .expect("failed to enqueue self-referential message");
+
+    // The outbox row is deleted once the on_result reducer has run.
     let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let callbacks = rows("SELECT body, error FROM ping_results");
-        let pending = rows("SELECT id FROM outbound_ping");
-        let delivered = rows("SELECT body FROM delivered_ping");
-        if !callbacks.is_empty() && pending.is_empty() {
-            assert_eq!(delivered, vec![serde_json::json!([message])]);
-            assert_eq!(callbacks, vec![serde_json::json!([message, [1, []]])]);
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "self IDC did not finish: delivered={delivered:?}, callbacks={callbacks:?}, pending={pending:?}"
-        );
+    while !idc.rows(&database, "SELECT id FROM outbound_ping").is_empty() {
+        assert!(Instant::now() < deadline, "self IDC did not finish");
         std::thread::sleep(Duration::from_millis(100));
     }
+    assert_eq!(
+        idc.rows(&database, "SELECT body FROM delivered_ping"),
+        vec![serde_json::json!([message])]
+    );
+    assert_eq!(
+        idc.rows(&database, "SELECT body, error FROM ping_results"),
+        vec![serde_json::json!([message, [1, []]])]
+    );
 }
 
 #[test]
